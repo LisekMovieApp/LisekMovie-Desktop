@@ -1,0 +1,27 @@
+[package]
+name = "lisekmovie"
+description = "LisekMovie desktop client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "lisekmovie"
+path = "src/main.rs"
+
+[dependencies]
+lisek-core.workspace = true
+lisek-player.workspace = true
+lisek-storage.workspace = true
+lisek-ui.workspace = true
+iced.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sys-locale = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true
