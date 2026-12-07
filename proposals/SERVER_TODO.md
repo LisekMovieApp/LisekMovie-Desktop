@@ -53,6 +53,11 @@ Most errors are `{"error_code","message"}`, some are a bare status with empty bo
 Proposal: every 4xx/5xx from `/api/*` carries `{"error_code","message"}` (a fallback
 layer can wrap empty error responses). Until then the client maps the status code alone.
 
+Checked on the test server (2026-12-07, M2): an unknown path such as `/api/system/info`
+answers `404` with an empty body and no `Content-Type`. The client treats that as "endpoint
+not available" (compatibility mode), which works, but a JSON `{"error_code":"not_found"}`
+would let it tell "old server" from "wrong proxy path".
+
 ## P2-1. Accept and store `client_version` at login
 
 `LoginRequest` ignores unknown fields, so the desktop client already sends
@@ -83,6 +88,21 @@ absolute `/api` and route URLs (no `paths.base`). Native clients store `{base}` 
 links the client opens in a browser (e.g. "Open admin panel") break under a sub-path.
 Proposal: a `LISEK_BASE_PATH` setting used for SvelteKit `paths.base` and the API router.
 Known limitation in the client until then.
+
+## P2-5. Server identity in `/api/health`
+
+Adding `api_version` and `server_id` to the existing `/api/health` answer (keeping the
+current fields) would let a client identify a server in one request. Today it takes three
+(`/api/health`, `/api/system/info` → 404, `/api/status`) every time a server is added or
+checked. Until then `lisek-core` makes the three requests.
+
+## P2-6. Show the TLS certificate fingerprint in the admin panel
+
+Servers behind a self-signed certificate are common at home (when the server or its proxy terminates TLS). In M3 the client will ask the
+user to confirm the certificate's SHA-256 fingerprint on first use and then pin it. Showing
+the same fingerprint in the web panel (Settings → Network) lets the user compare the two
+instead of trusting blindly. Until then the client shows the fingerprint and explains how to
+read it from a browser.
 
 ## P3-1. LAN discovery (mDNS / DNS-SD)
 
