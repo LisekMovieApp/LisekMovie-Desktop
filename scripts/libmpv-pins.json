@@ -1,0 +1,20 @@
+{
+  "comment": "Pinned libmpv builds. Changing this file re-runs the mirror-deps workflow, which copies the archives into this repository's release `mirror_tag`.",
+  "windows": {
+    "upstream_repo": "zhongfly/mpv-winbuild",
+    "upstream_tag": "2026-12-07-afd386480c",
+    "mirror_tag": "deps-libmpv-2026-12-07",
+    "mpv_commit": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
+    "license": "LGPL-2.1-or-later",
+    "archives": {
+      "x86_64": {
+        "file": "mpv-dev-lgpl-x86_64-20261207-git-afd386480c.7z",
+        "sha256": "9be6211ccbe3eb44a1debcfe88de46f02976b142b152a0c661cc42f9b551d6a0"
+      },
+      "aarch64": {
+        "file": "mpv-dev-lgpl-aarch64-20261207-git-afd386480c.7z",
+        "sha256": "97028025353fa2702be16b4d479379313f1a4e70d6305fd954f63f1043b57773"
+      }
+    }
+  }
+}

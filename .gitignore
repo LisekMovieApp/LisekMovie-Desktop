@@ -71,3 +71,6 @@ LisekMovie-app/
 
 # ---------- Downloaded third-party binaries (scripts/fetch-libmpv.*) ----------
 third_party/
+
+# Packaging output
+gui.png

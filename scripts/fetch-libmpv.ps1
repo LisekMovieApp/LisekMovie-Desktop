@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Downloads a pinned LGPL build of libmpv for Windows and verifies its SHA-256.
 
@@ -6,7 +6,7 @@
   The archive comes from zhongfly/mpv-winbuild ("mpv-dev-lgpl" variant: libmpv
   under LGPL-2.1-or-later with GPL-only components disabled). Upstream keeps
   releases for about 30 days only, so the project mirrors the exact archive in
-  its own GitHub release (tag below) and tries the mirror first. Either source
+  its own GitHub release (`mirror_tag` in libmpv-pins.json) and tries the mirror first. Either source
   must match the pinned SHA-256, otherwise the script fails.
 
   Result: third_party/libmpv/windows-<arch>/libmpv-2.dll (+ include/, libmpv.dll.a).
@@ -26,29 +26,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# ---- Pinned version -------------------------------------------------------
-$Release = '2026-12-07-afd386480c'          # upstream release tag (mpv commit afd386480c)
-$MirrorTag = 'deps-libmpv-2026-12-07'       # this repository's mirror release
-$Pins = @{
-    'x86_64'  = @{
-        File   = 'mpv-dev-lgpl-x86_64-20261207-git-afd386480c.7z'
-        Sha256 = '9be6211ccbe3eb44a1debcfe88de46f02976b142b152a0c661cc42f9b551d6a0'
-    }
-    'aarch64' = @{
-        File   = 'mpv-dev-lgpl-aarch64-20261207-git-afd386480c.7z'
-        Sha256 = '97028025353fa2702be16b4d479379313f1a4e70d6305fd954f63f1043b57773'
-    }
-}
-# ---------------------------------------------------------------------------
-
-$pin = $Pins[$Arch]
+# Pins live in scripts/libmpv-pins.json (shared with .github/workflows/mirror-deps.yml).
 $root = Split-Path -Parent $PSScriptRoot
+$pins = (Get-Content (Join-Path $PSScriptRoot 'libmpv-pins.json') -Raw | ConvertFrom-Json).windows
+$pin = $pins.archives.$Arch
+$Release = $pins.upstream_tag
+$MirrorTag = $pins.mirror_tag
+$Upstream = $pins.upstream_repo
 $cache = Join-Path $root 'third_party/cache'
 $dest = Join-Path $root "third_party/libmpv/windows-$Arch"
-$archive = Join-Path $cache $pin.File
+$archive = Join-Path $cache $pin.file
 $marker = Join-Path $dest '.sha256'
 
-if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $pin.Sha256)) {
+if ((Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $pin.sha256)) {
     Write-Host "libmpv ($Arch) already present: $dest"
     exit 0
 }
@@ -61,10 +51,10 @@ function Test-Archive([string]$Path, [string]$Expected) {
     return $actual -eq $Expected
 }
 
-if (-not (Test-Archive $archive $pin.Sha256)) {
+if (-not (Test-Archive $archive $pin.sha256)) {
     $urls = @(
-        "https://github.com/LisekMovieApp/LisekMovie-Desktop/releases/download/$MirrorTag/$($pin.File)",
-        "https://github.com/zhongfly/mpv-winbuild/releases/download/$Release/$($pin.File)"
+        "https://github.com/LisekMovieApp/LisekMovie-Desktop/releases/download/$MirrorTag/$($pin.file)",
+        "https://github.com/$Upstream/releases/download/$Release/$($pin.file)"
     )
     $ok = $false
     foreach ($url in $urls) {
@@ -75,7 +65,7 @@ if (-not (Test-Archive $archive $pin.Sha256)) {
             Write-Host "  failed: $($_.Exception.Message)"
             continue
         }
-        if (Test-Archive $archive $pin.Sha256) { $ok = $true; break }
+        if (Test-Archive $archive $pin.sha256) { $ok = $true; break }
         Write-Host '  SHA-256 mismatch, discarding'
         Remove-Item -Force $archive
     }
@@ -91,5 +81,5 @@ $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
 if ($LASTEXITCODE -ne 0) { throw "Extraction failed ($LASTEXITCODE)" }
 if (-not (Test-Path (Join-Path $dest 'libmpv-2.dll'))) { throw 'libmpv-2.dll missing after extraction' }
 
-Set-Content -Path $marker -Value $pin.Sha256 -NoNewline
+Set-Content -Path $marker -Value $pin.sha256 -NoNewline
 Write-Host "libmpv ($Arch) ready: $dest"
