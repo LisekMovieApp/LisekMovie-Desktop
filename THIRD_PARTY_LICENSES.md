@@ -1,0 +1,56 @@
+# Third-party licenses
+
+LisekMovie-Desktop itself is MIT-licensed (see `LICENSE`). Release packages also contain
+the components below. This file is shipped inside every package.
+
+## libmpv (bundled shared library)
+
+| | |
+|---|---|
+| Component | libmpv (mpv client library), file `libmpv-2.dll` / `libmpv.2.dylib` / `libmpv.so.2` |
+| License | **GNU Lesser General Public License v2.1 or later** (LGPL build: mpv configured with `-Dgpl=false`, GPL-only components disabled) |
+| Windows build | zhongfly/mpv-winbuild, variant `mpv-dev-lgpl`, release `2026-12-07-afd386480c` |
+| mpv source | <https://github.com/mpv-player/mpv/commit/afd386480c27e8556e9fdef503a9ca82ab754d4f> |
+| Build scripts | <https://github.com/zhongfly/mpv-winbuild> (fork of <https://github.com/shinchiro/mpv-winbuild-cmake>) |
+| License text | <https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html> |
+
+libmpv is loaded as a separate shared library at run time. You may replace it with your
+own build of a compatible libmpv (same file name, client API 2.x) without rebuilding the
+application, as permitted by the LGPL. The exact corresponding source is available from
+the links above; on request we provide the source of the bundled version (open an issue
+in this repository).
+
+The Windows `libmpv-2.dll` is statically linked with the libraries below, all under
+LGPL-compatible licenses in this build:
+
+| Library | License | Source |
+|---|---|---|
+| FFmpeg (libavcodec, libavformat, libavutil, libswresample, libswscale, libavfilter) | LGPL-2.1-or-later (built without `--enable-gpl` / `--enable-nonfree`) | <https://ffmpeg.org/download.html> |
+| libass | ISC | <https://github.com/libass/libass> |
+| FreeType | FreeType License (FTL) | <https://freetype.org> |
+| HarfBuzz | MIT ("Old MIT") | <https://github.com/harfbuzz/harfbuzz> |
+| FriBidi | LGPL-2.1-or-later | <https://github.com/fribidi/fribidi> |
+| libplacebo | LGPL-2.1-or-later | <https://code.videolan.org/videolan/libplacebo> |
+| libvpx | BSD-3-Clause | <https://chromium.googlesource.com/webm/libvpx> |
+| libbluray | LGPL-2.1-or-later | <https://code.videolan.org/videolan/libbluray> |
+| uchardet | MPL-1.1 / GPL-2.0+ / LGPL-2.1+ (used under LGPL/MPL) | <https://www.freedesktop.org/wiki/Software/uchardet/> |
+| Little CMS (lcms2) | MIT | <https://www.littlecms.com> |
+| dav1d | BSD-2-Clause | <https://code.videolan.org/videolan/dav1d> |
+| zlib | zlib | <https://zlib.net> |
+| Others listed by the build | see the build scripts | <https://github.com/zhongfly/mpv-winbuild> |
+
+Verified in the pinned DLL: mpv built with `-Dgpl=false` and `-Drubberband=disabled`; the
+embedded FFmpeg configuration has no `--enable-gpl`. The authoritative list of statically linked libraries is the build configuration of the
+pinned release; this table is reviewed whenever the pin changes (`scripts/fetch-libmpv.ps1`).
+
+macOS and Linux bundles: added in M6, with the same LGPL requirement.
+
+## Rust crates
+
+The application links many Rust crates (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 and
+similar permissive licenses). The full list with license texts is generated for each
+release with `cargo about` and shipped as `licenses.html` (added in M6).
+
+## Assets
+
+Logo and icons from the LisekMovie server repository, MIT: see `assets/README.md`.

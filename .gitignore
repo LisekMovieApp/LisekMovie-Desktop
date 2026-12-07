@@ -68,3 +68,6 @@ coverage/
 
 # ---------- Server clone placed inside by mistake ----------
 LisekMovie-app/
+
+# ---------- Downloaded third-party binaries (scripts/fetch-libmpv.*) ----------
+third_party/
