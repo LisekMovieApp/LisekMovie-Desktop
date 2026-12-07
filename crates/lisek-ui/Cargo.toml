@@ -1,0 +1,15 @@
+[package]
+name = "lisek-ui"
+description = "Shared Iced widgets, styles and design tokens of the LisekMovie desktop client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+iced = { workspace = true, features = ["wgpu", "tiny-skia", "svg", "image", "tokio", "thread-pool", "x11", "wayland", "linux-theme-detection"] }
+
+[lints]
+workspace = true

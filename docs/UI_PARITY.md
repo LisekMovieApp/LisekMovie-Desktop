@@ -87,6 +87,7 @@ Status legend: **v0.1** planned for 0.1.0 (milestone in brackets) · **later** a
 | HTML/rich text (overviews, bios) | Plain text only | Server sends plain text; links rendered as buttons |
 | E-book readers (epub.js, pdf.js) | No HTML/PDF engine | Later: `pdfium-render` for PDF, a minimal EPUB XHTML renderer, or the server's `pages/{n}` raster pages (easiest, already exists) |
 | Video inside the page (`<video>`, hls.js) | No video widget | libmpv render API → texture in Iced (see ADR-001) |
+| `font-medium` (500) on buttons | System font lookup for weight 500 picked a symbol font on Windows (Segoe UI has no Medium face) | Regular (400) for buttons; semibold (600) for headings works. Revisit if a bundled font is ever added |
 | Emoji / font fallback | cosmic-text uses system fonts; colour emoji depends on OS fonts | System fonts only, as the web |
 
 None of these justifies the hybrid (webview) approach; ADR-001 records it as a fallback.

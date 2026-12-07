@@ -1,0 +1,173 @@
+//! Widget styles. Every function maps a widget status to tokens.
+
+use iced::widget::{button, container, svg, text_input};
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
+
+use super::tokens::{color, focus, radius};
+
+fn border(color: Color, width: f32, radius: f32) -> Border {
+    Border {
+        color,
+        width,
+        radius: radius.into(),
+    }
+}
+
+/// Gold call-to-action button (web: `bg-gold text-black hover:bg-gold-dim`).
+pub fn button_primary(_theme: &Theme, status: button::Status) -> button::Style {
+    let fill = match status {
+        button::Status::Active => color::GOLD,
+        button::Status::Hovered | button::Status::Pressed => color::GOLD_DIM,
+        button::Status::Disabled => color::GOLD.scale_alpha(0.4),
+    };
+    button::Style {
+        background: Some(Background::Color(fill)),
+        text_color: color::TEXT_ON_GOLD,
+        border: border(Color::TRANSPARENT, 0.0, radius::MD),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Outlined button (web: `border border-neutral-700 hover:border-gold-dim`).
+pub fn button_secondary(_theme: &Theme, status: button::Status) -> button::Style {
+    let (line, text) = match status {
+        button::Status::Active => (color::BORDER, color::TEXT_SECONDARY),
+        button::Status::Hovered | button::Status::Pressed => (color::GOLD_DIM, color::TEXT_PRIMARY),
+        button::Status::Disabled => (color::BORDER, color::TEXT_DISABLED),
+    };
+    button::Style {
+        background: None,
+        text_color: text,
+        border: border(line, 1.0, radius::MD),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Round icon button (navbar: `hover:bg-white/10 hover:text-gold`).
+pub fn button_icon(_theme: &Theme, status: button::Status) -> button::Style {
+    let (fill, text) = match status {
+        button::Status::Active => (None, color::TEXT_STRONG),
+        button::Status::Hovered => (Some(color::HOVER), color::GOLD),
+        button::Status::Pressed => (Some(color::FOCUS_FILL), color::GOLD),
+        button::Status::Disabled => (None, color::TEXT_DISABLED),
+    };
+    button::Style {
+        background: fill.map(Background::Color),
+        text_color: text,
+        border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Text link in navigation (active item is gold).
+pub fn button_nav(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let text = match (active, status) {
+            (true, _) => color::GOLD,
+            (false, button::Status::Hovered | button::Status::Pressed) => color::TEXT_PRIMARY,
+            (false, button::Status::Disabled) => color::TEXT_DISABLED,
+            (false, button::Status::Active) => color::TEXT_BODY,
+        };
+        button::Style {
+            background: None,
+            text_color: text,
+            border: border(Color::TRANSPARENT, 0.0, radius::MD),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// A list row that highlights on hover (server list, menus).
+pub fn button_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (fill, line) = match (selected, status) {
+            (true, _) => (color::GOLD_TINT, color::GOLD),
+            (false, button::Status::Hovered | button::Status::Pressed) => {
+                (color::HOVER, color::GOLD_DIM)
+            }
+            (false, _) => (color::SURFACE, color::BORDER),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: color::TEXT_PRIMARY,
+            border: border(line, 1.0, radius::LG),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Page background.
+pub fn container_page(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Color(color::BASE)),
+        ..container::Style::default()
+    }
+}
+
+/// Card / panel on the page (`bg-surface rounded-lg`).
+pub fn container_surface(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(color::BORDER, 1.0, radius::LG),
+        ..container::Style::default()
+    }
+}
+
+/// Menu or modal above the page (`bg-neutral-900 shadow-2xl rounded-xl`).
+pub fn container_raised(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Color(color::SURFACE_RAISED)),
+        border: border(color::BORDER, 1.0, radius::XL),
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.25),
+            offset: Vector::new(0.0, 25.0),
+            blur_radius: 50.0,
+        },
+        snap: true,
+    }
+}
+
+/// Inline error message box (`bg-red-500/10 text-red-400`).
+pub fn container_error(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::ERROR),
+        background: Some(Background::Color(color::ERROR_TINT)),
+        border: border(color::ERROR.scale_alpha(0.4), 1.0, radius::MD),
+        ..container::Style::default()
+    }
+}
+
+/// Form input (`border-neutral-700 bg-black focus:border-gold`).
+pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let line = match status {
+        text_input::Status::Active => color::BORDER,
+        text_input::Status::Hovered => color::BORDER_STRONG,
+        text_input::Status::Focused { .. } => color::GOLD,
+        text_input::Status::Disabled => color::BORDER,
+    };
+    let width = match status {
+        text_input::Status::Focused { .. } => focus::WIDTH,
+        _ => 1.0,
+    };
+    text_input::Style {
+        background: Background::Color(color::SURFACE_SUNKEN),
+        border: border(line, width, radius::MD),
+        icon: color::TEXT_MUTED,
+        placeholder: color::TEXT_SUBTLE,
+        value: color::TEXT_PRIMARY,
+        selection: color::GOLD.scale_alpha(0.4),
+    }
+}
+
+/// Tints a monochrome SVG icon with the given colour.
+pub fn svg_tint(tint: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
+    move |_theme, _status| svg::Style { color: Some(tint) }
+}
