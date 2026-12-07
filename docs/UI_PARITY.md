@@ -87,6 +87,7 @@ Status legend: **v0.1** planned for 0.1.0 (milestone in brackets) · **later** a
 | HTML/rich text (overviews, bios) | Plain text only | Server sends plain text; links rendered as buttons |
 | E-book readers (epub.js, pdf.js) | No HTML/PDF engine | Later: `pdfium-render` for PDF, a minimal EPUB XHTML renderer, or the server's `pages/{n}` raster pages (easiest, already exists) |
 | Video inside the page (`<video>`, hls.js) | No video widget | libmpv render API → texture in Iced (see ADR-001) |
+| Card shadow behind forms (login, add server) | tiny-skia damage redraws repaint the translucent shadow over text, so text fades while a cursor blinks | Form cards have no shadow (`style::container_card`); the border and raised fill keep the card readable. See `PERF.md` |
 | `font-medium` (500) on buttons | System font lookup for weight 500 picked a symbol font on Windows (Segoe UI has no Medium face) | Regular (400) for buttons; semibold (600) for headings works. Revisit if a bundled font is ever added |
 | Emoji / font fallback | cosmic-text uses system fonts; colour emoji depends on OS fonts | System fonts only, as the web |
 

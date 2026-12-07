@@ -48,6 +48,9 @@ pub struct ServerRecord {
     /// Account signed in last; `None` when signed out.
     #[serde(default)]
     pub account: Option<Account>,
+    /// User name typed last, kept after sign-out to prefill the login form.
+    #[serde(default)]
+    pub last_username: Option<String>,
     /// When the entry was added (Unix seconds).
     #[serde(default)]
     pub added_at: u64,
@@ -76,6 +79,7 @@ impl ServerRecord {
             version: identity.version.clone(),
             cert_sha256: None,
             account: None,
+            last_username: None,
             added_at: now(),
             last_used: None,
         }

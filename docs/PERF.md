@@ -43,6 +43,10 @@ affect playback.
   the default may become "wgpu on capable GPUs, tiny-skia otherwise".
 - Linux and macOS are not measured yet. CI runs the GUI smoke test on all six targets with the
   default renderer (Linux under Xvfb with Mesa).
+- tiny-skia partial redraws (iced_tiny_skia 0.14.1) fade or erase text inside a container
+  with a translucent shadow while a text cursor blinks (found in M3 on the login form; wgpu
+  is fine). Workaround: form cards use `style::container_card`, which has no shadow. Any
+  new shadowed container with live content must be checked on tiny-skia.
 
 ## Package size (Windows x86_64)
 

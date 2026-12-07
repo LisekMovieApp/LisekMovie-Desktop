@@ -5,6 +5,7 @@
 
 mod app;
 mod i18n;
+mod services;
 
 use std::time::Duration;
 

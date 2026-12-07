@@ -135,6 +135,21 @@ pub fn container_raised(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Form card on the page: like [`container_raised`] without the drop shadow.
+///
+/// Iced 0.14's software renderer redraws only damaged regions and repaints the
+/// translucent shadow over text that it does not repaint, so text inside a
+/// shadowed card fades out when a text cursor blinks. Cards that hold inputs
+/// use this style; see docs/UI_PARITY.md.
+pub fn container_card(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Color(color::SURFACE_RAISED)),
+        border: border(color::BORDER, 1.0, radius::XL),
+        ..container::Style::default()
+    }
+}
+
 /// Inline error message box (`bg-red-500/10 text-red-400`).
 pub fn container_error(_theme: &Theme) -> container::Style {
     container::Style {
