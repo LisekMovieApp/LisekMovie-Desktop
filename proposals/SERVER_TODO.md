@@ -1,0 +1,101 @@
+# Server change proposals (TODO for the server owner)
+
+Changes in `LisekMovie-app` that would help native clients (desktop and Android). The
+desktop client does **not** depend on any of them: it works with the current server
+(`1.0.0-beta`, commit `0493d9b`) in compatibility mode "API 0". Each item says what the
+client does until the change lands.
+
+Priority: **P1** clearly useful soon · **P2** nice to have · **P3** future.
+
+## P1-1. Public server info endpoint
+
+`GET /api/system/info` (public, no auth, cacheable):
+
+```json
+{
+  "server_id": "7f0c…-uuid",          // stable, generated once and stored in the DB
+  "server_name": "Dom",                // admin-editable display name
+  "product": "lisek-server",
+  "version": "1.0.0-beta",
+  "api_version": 1,                    // integer, bumped on breaking API changes
+  "min_client_api": 1,
+  "features": ["hls", "trickplay", "music", "audiobooks", "ebooks", "syncplay", "livetv"],
+  "setup_required": false
+}
+```
+
+Why: today a client can only identify a server by its address (`/api/health` has no
+id/name). The same server reached by LAN IP and by VPN/DNS name looks like two servers;
+changing the address loses the saved session. A stable `server_id` lets the client
+de-duplicate and keep sessions; `api_version`/`features` replace version-string guessing.
+
+Until then: identity = normalized base URL; version from `/api/health`; capabilities
+assumed for `1.0.0-beta`. The client code has a `ServerIdentity` enum ready for a real id.
+
+## P1-2. Fix OpenAPI declaration of `/api/search` parameters
+
+`search::search` declares `q` and `limit` as `Path` parameters; they are query
+parameters. Generated clients (openapi-typescript, Rust/Kotlin generators) produce wrong
+code. Fix: `("q" = String, Query, ...)`, `("limit" = Option<u32>, Query, ...)`.
+
+Also undeclared but used by the web app: `prefer_unwatched` on
+`GET /api/libraries/{id}/random`, `sort`/`artist` on `GET /api/concerts/{library_id}`.
+
+## P1-3. Type `/api/me/list` and `/api/media/{id}/state` in OpenAPI
+
+Both return `serde_json::Value`, so the spec has no schema. The web app's type is
+`ListEntry { id, title, item_type, season, episode, position_seconds, duration_seconds,
+watched, favorite }`. A `ToSchema` struct would let native clients generate it.
+
+## P1-4. Uniform error body
+
+Most errors are `{"error_code","message"}`, some are a bare status with empty body.
+Proposal: every 4xx/5xx from `/api/*` carries `{"error_code","message"}` (a fallback
+layer can wrap empty error responses). Until then the client maps the status code alone.
+
+## P2-1. Accept and store `client_version` at login
+
+`LoginRequest` ignores unknown fields, so the desktop client already sends
+`client_version`, but it is dropped. Storing it in `sessions` (and showing it on the
+admin "devices" view) helps support. Alternatively read `Version=` from the
+`Authorization` header that the OpenAPI security scheme already documents.
+
+## P2-2. Native-client capability preset
+
+`ClientCapabilities.family` knows `chrome, edge, firefox, safari, tv, unknown`. A
+`native` (or `mpv`) family with a full preset (all containers/codecs, HLS native, ASS
+subtitles as-is) would let native clients omit the long capability list and lets admin
+analytics show "Desktop app" instead of "unknown". Also allow subtitle delivery of the
+original ASS/SRT file (not only WebVTT) for direct play, so mpv keeps ASS styling.
+
+Until then: the desktop client sends the explicit capability list.
+
+## P2-3. List and revoke own sessions
+
+`sessions` already stores client/device/device_id. Endpoints `GET /api/auth/sessions`
+and `DELETE /api/auth/sessions/{id}` would let a user sign out a lost device. The client
+would show them in settings. Until then: only "log out this device".
+
+## P2-4. Base path support (`/lisek`) in the web panel
+
+The API works behind a prefix-stripping reverse proxy, but the SvelteKit panel builds
+absolute `/api` and route URLs (no `paths.base`). Native clients store `{base}` and work;
+links the client opens in a browser (e.g. "Open admin panel") break under a sub-path.
+Proposal: a `LISEK_BASE_PATH` setting used for SvelteKit `paths.base` and the API router.
+Known limitation in the client until then.
+
+## P3-1. LAN discovery (mDNS / DNS-SD)
+
+Advertise `_lisekmovie._tcp.local` with TXT `server_id`, `name`, `version`, `path`.
+The client has a disabled discovery stub (`lisek-core::discovery`) ready for it.
+
+## P3-2. Session lifetime info and refresh
+
+Return `expires_at` in `LoginResponse` so clients can warn before expiry. Optional
+sliding renewal (extend `expires_at` on activity) or a refresh endpoint. The client does
+**not** implement refresh now; on `401 invalid_token` it shows that server's login.
+
+## P3-3. Typed WebSocket events in OpenAPI
+
+Document the `ServerEvent` JSON (`ready`, `library_changed`, `scan_progress`) as schemas,
+so non-web clients don't need to read server code.
