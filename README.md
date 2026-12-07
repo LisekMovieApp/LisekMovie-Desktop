@@ -1,24 +1,64 @@
 # LisekMovie-Desktop
 
-Cross-platform native desktop client for the LisekMovie media server (Linux, Windows, macOS).
+Native desktop client for the [LisekMovie](https://github.com/LisekMovieApp/LisekMovie-app)
+self-hosted media server, for Linux, Windows and macOS. Written in Rust with
+[Iced](https://iced.rs); video through libmpv. Add your servers, pick one, sign in,
+watch and listen.
 
-> **Status:** Work in progress / not yet usable.
+> **Status:** early development (milestone M1: application skeleton). Not usable yet.
 
-Server: <https://github.com/LisekMovieApp/LisekMovie-app>
+## Download and run
 
-## Features (planned)
+Ready-to-run packages are published on
+[GitHub Releases](https://github.com/LisekMovieApp/LisekMovie-Desktop/releases) from
+version 0.1.0 on, each with a SHA-256 checksum. Nothing else has to be installed.
 
-_To be defined._
+| System | Package | How to run |
+|---|---|---|
+| Windows 10/11 x64, ARM64 | `…-windows-<arch>-setup.msi` (M6) | Run the installer |
+| Windows 10/11 x64, ARM64 | `…-windows-<arch>-portable.zip` | Unpack anywhere, start `lisekmovie.exe` |
+| Linux x86_64, aarch64 (glibc 2.31+) | `…-linux-<arch>.AppImage` (M6) | `chmod +x` the file and run it |
+| Debian/Ubuntu | `…_<arch>.deb` (M6, optional) | `sudo apt install ./file.deb` |
+| macOS 11+ Intel, Apple Silicon | `…-macos-<arch>.dmg` (M6) | Open, drag LisekMovie to Applications |
 
-## Build
+Development builds of every commit are available as GitHub Actions artifacts
+(workflow **CI**, artifact `lisekmovie-<target>`).
 
-_Build instructions will be added once the project structure is in place._
+**macOS without a signed build:** the first start is blocked by Gatekeeper. Right-click
+the app → **Open** → **Open**, or run `xattr -dr com.apple.quarantine /Applications/LisekMovie.app`.
 
-## Supported platforms
+## Build from source
 
-- Linux
-- Windows
-- macOS
+Requirements: Rust (stable, see `rust-toolchain.toml`). On Windows: Visual Studio 2022
+Build Tools with the C++ workload.
+
+```sh
+cargo build --release -p lisekmovie
+./target/release/lisekmovie
+```
+
+Video playback needs libmpv next to the executable (from M5). On Windows:
+
+```powershell
+pwsh scripts/fetch-libmpv.ps1 -Arch x86_64
+```
+
+Useful flags: `--version`, `--smoke-test` (checks start-up without a window),
+`--exit-after-ms <n>` and `--screenshot <file.png>` (GUI smoke test), `--screen add-server|about`.
+Logs: `LISEK_LOG=debug`. Language: `LISEK_LANG=pl|en` (default: system language).
+
+## Repository layout
+
+```
+crates/lisek-core     platform-independent client core (shared with Android)
+crates/lisek-player   player trait (+ libmpv backend, M5)
+crates/lisek-ui       Iced theme, design tokens, widgets
+crates/lisek-storage  config directories, OS keyring
+apps/desktop          the `lisekmovie` binary
+docs/                 API notes, design tokens, ADRs, reports
+proposals/            changes we would like in the server
+scripts/              dependency fetching and packaging
+```
 
 ## Documentation
 
@@ -26,7 +66,13 @@ _Build instructions will be added once the project structure is in place._
 - [Design tokens](docs/DESIGN_TOKENS.md)
 - [UI parity with the web panel](docs/UI_PARITY.md)
 - [ADR-001: UI framework](docs/ADR-001-ui-framework.md)
+- [ADR-002: shipping libmpv](docs/ADR-002-libmpv-distribution.md)
 - [Server change proposals](proposals/SERVER_TODO.md)
+
+## Privacy
+
+The client connects only to the servers you add. No telemetry, analytics, external fonts
+or images.
 
 ## Contributing
 
@@ -34,4 +80,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Bundled third-party components: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
