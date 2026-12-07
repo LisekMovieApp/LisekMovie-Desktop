@@ -12,6 +12,11 @@ authors.workspace = true
 lisek-core.workspace = true
 directories.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1", features = ["v4"] }
+tracing.workspace = true
+keyring = "4"
 
 [lints]
 workspace = true
