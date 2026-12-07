@@ -80,6 +80,16 @@ jobs:
           test -s gui.png
 
       # ---- Windows --------------------------------------------------------
+      - name: Cache Vulkan loader
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: third_party/vulkan-loader/windows-${{ matrix.mpv_arch }}
+          key: vulkan-loader-${{ matrix.mpv_arch }}-${{ hashFiles('scripts/vulkan-loader-pins.json', 'scripts/build-vulkan-loader.ps1') }}
+      - name: Build Vulkan loader (skipped when cached)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/build-vulkan-loader.ps1 -Arch ${{ matrix.mpv_arch }}
       - name: Fetch libmpv
         if: runner.os == 'Windows'
         shell: pwsh
@@ -108,8 +118,10 @@ jobs:
           $p = Start-Process -FilePath (Join-Path $dir.FullName 'lisekmovie.exe') `
             -ArgumentList '--check-player' -PassThru -Wait -NoNewWindow `
             -RedirectStandardOutput player.txt
-          Get-Content player.txt
-          if ($p.ExitCode -ne 0) { throw "player check failed ($($p.ExitCode))" }
+          $out = (Get-Content player.txt -Raw).Trim()
+          $sysVk = Test-Path (Join-Path $env:SystemRoot 'System32/vulkan-1.dll')
+          Write-Host "::notice title=Player check::$out (system vulkan-1.dll present: $sysVk)"
+          if ($p.ExitCode -ne 0) { Write-Host "::error title=Player check::$out"; exit 1 }
       - name: GUI smoke test (portable build)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -69,9 +69,12 @@ How it works:
    libmpv, it loads that copy first. Windows then resolves libmpv's import to the module
    already in the process. The system loader always wins when present, so a newer driver
    loader is never shadowed.
-3. The bundled loader is the Khronos Vulkan-Loader (Apache-2.0), built in CI from a pinned
-   tag and mirrored like libmpv (packaging work in M6). Without a Vulkan driver it simply
-   reports no devices; mpv on Windows renders with Direct3D 11 (`gpu-api=d3d11`) anyway.
+3. The bundled loader is the Khronos Vulkan-Loader (Apache-2.0), built from a pinned tag by
+   `scripts/build-vulkan-loader.ps1` (static CRT) and cached in CI by the hash of its pins and
+   script. It ships as `vulkan/vulkan-1.dll` in the Windows package. Without a Vulkan driver
+   it simply reports no devices; mpv on Windows renders with Direct3D 11 (`gpu-api=d3d11`)
+   anyway. The `windows-2022` CI runner has no GPU driver and no system loader, so CI
+   exercises exactly this path.
 4. If libmpv still cannot be loaded, the player is reported as unavailable with the reason
    (file not found, or "a library it needs is missing (often vulkan-1.dll)"). Today this shows
    on the About screen; in M5 it shows where playback starts. `lisekmovie --check-player`

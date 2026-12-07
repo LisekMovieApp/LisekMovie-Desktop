@@ -1,0 +1,7 @@
+{
+  "comment": "Khronos Vulkan loader (vulkan-1.dll), shipped next to libmpv as a fallback for machines without a GPU driver. Built from source by scripts/build-vulkan-loader.ps1. See docs/ADR-002-libmpv-distribution.md.",
+  "repo": "https://github.com/KhronosGroup/Vulkan-Loader.git",
+  "tag": "vulkan-sdk-1.4.363.0",
+  "commit": "fa218055ff4948b159f31d43f800c808a13d51df",
+  "license": "Apache-2.0"
+}

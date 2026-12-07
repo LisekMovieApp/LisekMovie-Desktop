@@ -45,6 +45,16 @@ pinned release; this table is reviewed whenever the pin changes (`scripts/fetch-
 
 macOS and Linux bundles: added in M6, with the same LGPL requirement.
 
+## Khronos Vulkan loader (Windows packages, `vulkan/vulkan-1.dll`)
+
+- Project: <https://github.com/KhronosGroup/Vulkan-Loader>
+- Version: tag `vulkan-sdk-1.4.363.0`, commit `fa218055ff4948b159f31d43f800c808a13d51df`
+  (pinned in `scripts/vulkan-loader-pins.json`).
+- License: Apache-2.0. The license text ships next to the DLL (`vulkan/LICENSE.txt`).
+- Built unmodified from source by `scripts/build-vulkan-loader.ps1` (static CRT). It is
+  loaded only when Windows has no `vulkan-1.dll` of its own (no GPU driver, e.g. in a
+  virtual machine), so that `libmpv-2.dll` can start. See `docs/ADR-002-libmpv-distribution.md`.
+
 ## Rust crates
 
 The application links many Rust crates (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 and
