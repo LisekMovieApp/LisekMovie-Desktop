@@ -44,7 +44,9 @@ pwsh scripts/fetch-libmpv.ps1 -Arch x86_64
 ```
 
 Useful flags: `--version`, `--smoke-test` (checks start-up without a window),
-`--exit-after-ms <n>` and `--screenshot <file.png>` (GUI smoke test), `--screen add-server|about`.
+`--exit-after-ms <n>` and `--screenshot <file.png>` (GUI smoke test), `--screen add-server|about`,
+`--check-player` (loads libmpv and reports; exit code 2 = player unavailable).
+Renderer: `--renderer software|gpu` or `LISEK_RENDERER` (default: software, see [docs/PERF.md](docs/PERF.md)).
 Logs: `LISEK_LOG=debug`. Language: `LISEK_LANG=pl|en` (default: system language).
 
 ## Repository layout

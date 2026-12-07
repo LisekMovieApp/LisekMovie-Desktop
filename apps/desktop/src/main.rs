@@ -17,6 +17,9 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    // Must run before any other thread exists (see `select_renderer`).
+    select_renderer(options.renderer.as_deref());
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_env("LISEK_LOG")
@@ -27,8 +30,40 @@ fn main() -> iced::Result {
     if options.smoke_test {
         return smoke_test();
     }
+    if options.check_player {
+        return check_player();
+    }
 
     app::run(options.launch)
+}
+
+/// Picks the Iced renderer by setting `ICED_BACKEND`, the only knob Iced 0.14
+/// offers. Order: `--renderer`, then `LISEK_RENDERER`, then an explicit
+/// `ICED_BACKEND`, then the default.
+///
+/// The default is the software renderer (tiny-skia) with wgpu as fallback: it
+/// uses about 25 MB instead of about 165 MB and does not depend on GPU drivers.
+/// See docs/PERF.md for the measurements.
+fn select_renderer(cli: Option<&str>) {
+    let choice = cli
+        .map(str::to_owned)
+        .or_else(|| std::env::var("LISEK_RENDERER").ok());
+    let backends = match choice.as_deref() {
+        Some("gpu" | "wgpu") => "wgpu,tiny-skia",
+        Some("software" | "tiny-skia") => "tiny-skia,wgpu",
+        Some(other) => {
+            eprintln!("unknown renderer {other:?}, expected `software` or `gpu`");
+            "tiny-skia,wgpu"
+        }
+        None if std::env::var_os("ICED_BACKEND").is_some() => return,
+        None => "tiny-skia,wgpu",
+    };
+    // SAFETY: called at the very start of `main`, before logging, Iced or any
+    // other code could have spawned a thread that reads the environment.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("ICED_BACKEND", backends);
+    }
 }
 
 /// Checks that start-up work (assets, theme, storage paths) succeeds without
@@ -57,11 +92,33 @@ fn smoke_test() -> iced::Result {
     Ok(())
 }
 
+/// Loads libmpv the way the player will and reports the result. Exit code 2
+/// means the player is unavailable; the app itself still works without it.
+fn check_player() -> iced::Result {
+    match lisek_player::mpv_lib::MpvLibrary::load_first(&lisek_player::mpv_lib::default_candidates())
+    {
+        Ok(library) => {
+            println!(
+                "libmpv API {} loaded from {}",
+                library.version(),
+                library.source()
+            );
+            Ok(())
+        }
+        Err(error) => {
+            println!("player unavailable: {error}");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// Command-line options. Kept tiny on purpose; no argument-parser dependency.
 #[derive(Debug, Default)]
 struct Options {
     version: bool,
     smoke_test: bool,
+    check_player: bool,
+    renderer: Option<String>,
     launch: app::Launch,
 }
 
@@ -73,6 +130,7 @@ impl Options {
             match arg.as_str() {
                 "--version" | "-V" => options.version = true,
                 "--smoke-test" => options.smoke_test = true,
+                "--check-player" => options.check_player = true,
                 "--exit-after-ms" => {
                     options.launch.exit_after = args
                         .next()
@@ -80,6 +138,7 @@ impl Options {
                         .map(Duration::from_millis);
                 }
                 "--screenshot" => options.launch.screenshot = args.next().map(Into::into),
+                "--renderer" => options.renderer = args.next(),
                 "--screen" => options.launch.screen = args.next(),
                 _ => {}
             }

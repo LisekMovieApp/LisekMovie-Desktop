@@ -1,0 +1,53 @@
+# Performance notes
+
+Goal: the client must run well on weak hardware ("działa na tosterze"). This file records
+measurements and the decisions taken from them. Re-measure when a milestone adds real
+content (posters, lists, playback).
+
+## Renderer: tiny-skia (software) by default
+
+Iced 0.14 is built with both renderers. wgpu is the GPU renderer, tiny-skia renders on the
+CPU. The renderer is chosen at start-up:
+
+| Setting | Effect |
+|---|---|
+| default | tiny-skia, falls back to wgpu if it cannot start |
+| `--renderer gpu` or `LISEK_RENDERER=gpu` | wgpu, falls back to tiny-skia |
+| `--renderer software` or `LISEK_RENDERER=software` | tiny-skia, falls back to wgpu |
+| `ICED_BACKEND=...` (only when neither of the above is set) | passed to Iced unchanged |
+
+A settings option replaces the environment variable in M6.
+
+### Measurement (2026-12-07, M1 UI: servers screen)
+
+Machine: Windows 11 Home, NVIDIA GeForce RTX 4060 Laptop GPU, 16 GB RAM.
+Release build (`fat LTO`, `opt-level 3`), 1280×800 window, three runs each, first run cold.
+
+| Renderer | Window shown (warm) | Working set | Private memory | CPU while idle (3 s) |
+|---|---|---|---|---|
+| tiny-skia | 54–80 ms (cold ~150–220 ms) | **25–26 MB** | **14 MB** | 0 ms |
+| wgpu (Vulkan/DX12) | 59–98 ms (cold ~145–285 ms) | 164–171 MB | 207–211 MB | 0–78 ms |
+
+"Window shown" is the time until the process has a main window handle, not until the first
+frame is painted. Measured with `Process.WorkingSet64` and `PrivateMemorySize64` after 2 s.
+
+Decision: **tiny-skia is the default.** It uses about 6× less memory, starts as fast, does
+not depend on GPU drivers (no Vulkan/DX12 needed, works in VMs and over RDP) and is idle at
+rest. The video itself is rendered by libmpv into its own surface, so the UI renderer does not
+affect playback.
+
+### Known risks, to re-check in M4 and M6
+
+- Software rendering cost grows with the number of pixels. Scrolling a poster grid in a
+  maximised 4K or HiDPI window has not been measured yet. If it drops frames on a weak CPU,
+  the default may become "wgpu on capable GPUs, tiny-skia otherwise".
+- Linux and macOS are not measured yet. CI runs the GUI smoke test on all six targets with the
+  default renderer (Linux under Xvfb with Mesa).
+
+## Package size (Windows x86_64)
+
+| Item | Size |
+|---|---|
+| `lisekmovie.exe` (release, stripped) | 16 MB |
+| `libmpv-2.dll` (LGPL build) | 98 MB |
+| Portable zip | 49 MB |
