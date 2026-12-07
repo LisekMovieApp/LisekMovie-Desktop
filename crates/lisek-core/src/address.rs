@@ -145,11 +145,17 @@ impl ServerAddress {
         &self.url
     }
 
-    /// Builds `{base}/{path}`; `path` is relative, e.g. `api/health`.
+    /// Builds `{base}/{path}`; `path` is relative, e.g. `api/health`, and may
+    /// end with an already encoded query (`api/search?q=a%20b`).
     pub fn join(&self, path: &str) -> Url {
         let mut url = self.url.clone();
         let base = url.path().trim_end_matches('/').to_owned();
+        let (path, query) = match path.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (path, None),
+        };
         url.set_path(&format!("{base}/{}", path.trim_start_matches('/')));
+        url.set_query(query);
         url
     }
 
@@ -308,6 +314,10 @@ mod tests {
         );
         let b = ServerAddress::parse("http://h:1").unwrap();
         assert_eq!(b.join("/api/status").as_str(), "http://h:1/api/status");
+        assert_eq!(
+            b.join("api/search?q=a%20b&limit=5").as_str(),
+            "http://h:1/api/search?q=a%20b&limit=5"
+        );
     }
 
     #[test]

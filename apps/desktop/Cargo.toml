@@ -21,7 +21,7 @@ iced.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 sys-locale = "0.3"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [lints]
 workspace = true

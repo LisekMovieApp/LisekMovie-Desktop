@@ -10,6 +10,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::address::ServerAddress;
+use crate::browse::{
+    Collection, Credit, HomeFeed, ImageResponse, ItemDetails, LettersResponse, Library,
+    LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, MediaItem, PeopleResponse, RowResponse,
+    SearchResults, SeasonCard, SeasonCardsResponse, SeasonPage, WatchState,
+};
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
 use crate::models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
@@ -215,6 +220,177 @@ impl ApiClient {
         }
     }
 
+    // ---- browsing ---------------------------------------------------------
+
+    /// `GET /api/home`.
+    pub async fn home(&self) -> Result<HomeFeed, ApiError> {
+        self.get_json("api/home").await
+    }
+
+    /// `GET /api/me/list`: per-item state of the viewer, newest first.
+    pub async fn watch_list(&self) -> Result<Vec<WatchState>, ApiError> {
+        self.get_json("api/me/list").await
+    }
+
+    /// `GET /api/libraries`, in the admin's order.
+    pub async fn libraries(&self) -> Result<Vec<Library>, ApiError> {
+        self.get_json("api/libraries").await
+    }
+
+    /// `GET /api/libraries/{id}/items`: one page of a library grid.
+    pub async fn library_items(
+        &self,
+        library_id: &str,
+        query: &LibraryQuery,
+    ) -> Result<LibraryPage, ApiError> {
+        let path = format!(
+            "api/libraries/{}/items?{}",
+            segment(library_id),
+            library_params(query)
+        );
+        self.get_json(&path).await
+    }
+
+    /// `GET /api/libraries/{id}/letters`: where each letter starts.
+    pub async fn library_letters(
+        &self,
+        library_id: &str,
+        sort: crate::browse::LibrarySort,
+    ) -> Result<Vec<LibraryLetter>, ApiError> {
+        let path = format!(
+            "api/libraries/{}/letters?sort={}",
+            segment(library_id),
+            sort.as_str()
+        );
+        let response: LettersResponse = self.get_json(&path).await?;
+        Ok(response.letters)
+    }
+
+    /// One row of a library page.
+    pub async fn library_row(
+        &self,
+        library_id: &str,
+        row: LibraryRow,
+    ) -> Result<Vec<MediaItem>, ApiError> {
+        let path = format!("api/libraries/{}/{}", segment(library_id), row.path());
+        let response: RowResponse = self.get_json(&path).await?;
+        Ok(response.items)
+    }
+
+    /// `GET /api/media/{id}`.
+    pub async fn media_item(&self, id: &str) -> Result<MediaItem, ApiError> {
+        self.get_json(&format!("api/media/{}", segment(id))).await
+    }
+
+    /// `GET /api/media/{id}/details`.
+    pub async fn item_details(&self, id: &str) -> Result<ItemDetails, ApiError> {
+        self.get_json(&format!("api/media/{}/details", segment(id)))
+            .await
+    }
+
+    /// `GET /api/media/{id}/people`: cast and crew.
+    pub async fn item_people(&self, id: &str) -> Result<Vec<Credit>, ApiError> {
+        let response: PeopleResponse = self
+            .get_json(&format!("api/media/{}/people", segment(id)))
+            .await?;
+        Ok(response.items)
+    }
+
+    /// `GET /api/media/{id}/collection`; `None` when the film is in no
+    /// collection (`204 No Content`).
+    pub async fn item_collection(&self, id: &str) -> Result<Option<Collection>, ApiError> {
+        let path = format!("api/media/{}/collection", segment(id));
+        let value: Option<serde_json::Value> = self.send(self.authed(Method::GET, &path)?).await?;
+        value
+            .map(|v| serde_json::from_value(v).map_err(|e| ApiError::Decode(e.to_string())))
+            .transpose()
+    }
+
+    /// `GET /api/collections/{id}`.
+    pub async fn collection(&self, id: &str) -> Result<Collection, ApiError> {
+        self.get_json(&format!("api/collections/{}", segment(id)))
+            .await
+    }
+
+    /// `GET /api/media/{id}/season-cards`: the seasons of a series.
+    pub async fn season_cards(&self, series_id: &str) -> Result<Vec<SeasonCard>, ApiError> {
+        let response: SeasonCardsResponse = self
+            .get_json(&format!("api/media/{}/season-cards", segment(series_id)))
+            .await?;
+        Ok(response.items)
+    }
+
+    /// `GET /api/media/{id}/seasons/{n}/episodes`.
+    pub async fn season(&self, series_id: &str, season: i32) -> Result<SeasonPage, ApiError> {
+        self.get_json(&format!(
+            "api/media/{}/seasons/{season}/episodes",
+            segment(series_id)
+        ))
+        .await
+    }
+
+    /// `GET /api/search?q=&limit=`. The query must have 2 to 100 characters.
+    pub async fn search(&self, query: &str, limit: u32) -> Result<SearchResults, ApiError> {
+        let query = query.trim();
+        let chars = query.chars().count();
+        if !crate::browse::SEARCH_QUERY_CHARS.contains(&chars) {
+            return Ok(SearchResults {
+                query: query.to_owned(),
+                ..Default::default()
+            });
+        }
+        let params = form(&[("q", query), ("limit", &limit.clamp(1, 50).to_string())]);
+        self.get_json(&format!("api/search?{params}")).await
+    }
+
+    /// Fetches an image by its server-relative path (`poster_url` and
+    /// friends), sending the session in the header, never in the URL.
+    /// Pass the validators of a cached copy to get
+    /// [`ImageResponse::NotModified`] when it is still current.
+    pub async fn image(
+        &self,
+        path: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<ImageResponse, ApiError> {
+        use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
+        let mut request = self.authed(Method::GET, path.trim_start_matches('/'))?;
+        if let Some(etag) = etag {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        if let Some(date) = last_modified {
+            request = request.header(IF_MODIFIED_SINCE, date);
+        }
+        let response = request.send().await.map_err(|e| self.map_error(&e))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(ImageResponse::NotModified);
+        }
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v: &HeaderValue| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let etag = header(ETAG);
+        let last_modified = header(LAST_MODIFIED);
+        let retry_after = header(RETRY_AFTER);
+        let body = response.bytes().await.map_err(|e| self.map_error(&e))?;
+        if !status.is_success() {
+            return Err(ApiError::from_response(
+                status.as_u16(),
+                retry_after.as_deref(),
+                &body,
+            ));
+        }
+        Ok(ImageResponse::Fresh {
+            bytes: body.to_vec(),
+            etag,
+            last_modified,
+        })
+    }
+
     // ---- generic helpers -------------------------------------------------
 
     /// `GET` a JSON endpoint with the session, e.g. `api/libraries`. For
@@ -249,6 +425,10 @@ impl ApiClient {
             tracing::debug!(status = status.as_u16(), kind = ?error.kind(), "api error");
             return Err(error);
         }
+        if status == reqwest::StatusCode::NO_CONTENT || body.is_empty() {
+            // `204 No Content`: decodes into `Option::None` or `()`.
+            return serde_json::from_slice(b"null").map_err(|e| ApiError::Decode(e.to_string()));
+        }
         serde_json::from_slice(&body).map_err(|e| ApiError::Decode(e.to_string()))
     }
 }
@@ -261,6 +441,42 @@ impl ApiClient {
             _ => mapped,
         }
     }
+}
+
+/// Query string of `GET /api/libraries/{id}/items`.
+fn library_params(query: &LibraryQuery) -> String {
+    let page = query.page.max(1).to_string();
+    let size = query.page_size.min(200).to_string();
+    let mut pairs: Vec<(&str, &str)> = vec![("page", &page)];
+    if query.page_size > 0 {
+        pairs.push(("page_size", &size));
+    }
+    pairs.push(("sort", query.sort.as_str()));
+    if let Some(letter) = query.letter.as_deref().filter(|l| !l.is_empty()) {
+        pairs.push(("letter", letter));
+    }
+    if let Some(q) = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        pairs.push(("q", q));
+    }
+    form(&pairs)
+}
+
+/// `application/x-www-form-urlencoded` pairs. Kept out of `async` code: the
+/// serializer is not `Send`.
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        serializer.append_pair(key, value);
+    }
+    serializer.finish()
+}
+
+/// Percent-encodes one path segment (ids come from the server, but are not
+/// trusted to be URL-safe).
+fn segment(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 
 /// `Authorization: LisekMovie Client="…", Device="…", DeviceId="…", Version="…", Token="…"`.
@@ -325,6 +541,22 @@ mod tests {
             header,
             "LisekMovie Client=\"LisekMovie Desktop\", Device=\"my pc home\", DeviceId=\"abc\", Version=\"0.1.0\", Token=\"t0k\""
         );
+    }
+
+    #[test]
+    fn library_query_string() {
+        let query = LibraryQuery {
+            page: 2,
+            page_size: 60,
+            sort: crate::browse::LibrarySort::Recent,
+            letter: Some("B".into()),
+            q: Some(" a&b ".into()),
+        };
+        assert_eq!(
+            library_params(&query),
+            "page=2&page_size=60&sort=recent&letter=B&q=a%26b"
+        );
+        assert_eq!(segment("a b/c"), "a%20b%2Fc");
     }
 
     #[test]

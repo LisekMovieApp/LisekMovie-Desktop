@@ -186,3 +186,96 @@ pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
 pub fn svg_tint(tint: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_theme, _status| svg::Style { color: Some(tint) }
 }
+
+/// A poster or thumbnail card: no fill, a gold ring on hover (web:
+/// `ring-gold` on focus/hover). The image is the content.
+pub fn button_card(_theme: &Theme, status: button::Status) -> button::Style {
+    let line = match status {
+        button::Status::Hovered | button::Status::Pressed => color::GOLD,
+        _ => Color::TRANSPARENT,
+    };
+    button::Style {
+        background: None,
+        text_color: color::TEXT_PRIMARY,
+        border: border(line, focus::CARD_WIDTH, radius::LG),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// A small pill: letters of the alpha picker, sort options, season tabs.
+pub fn button_chip(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (fill, text, line) = match (active, status) {
+            (true, _) => (color::GOLD, color::TEXT_ON_GOLD, color::GOLD),
+            (false, button::Status::Hovered | button::Status::Pressed) => {
+                (color::HOVER, color::TEXT_PRIMARY, color::BORDER_STRONG)
+            }
+            (false, button::Status::Disabled) => {
+                (Color::TRANSPARENT, color::TEXT_DISABLED, color::BORDER)
+            }
+            (false, button::Status::Active) => {
+                (Color::TRANSPARENT, color::TEXT_BODY, color::BORDER)
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: text,
+            border: border(line, 1.0, radius::FULL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Grey box shown while an image loads or when there is none.
+pub fn container_placeholder(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_SUBTLE),
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(Color::TRANSPARENT, 0.0, radius::LG),
+        ..container::Style::default()
+    }
+}
+
+/// Dark gradient over the bottom and left of a backdrop, so text on it reads
+/// (web: `bg-gradient-to-t from-black`).
+pub fn container_hero_scrim(_theme: &Theme) -> container::Style {
+    let gradient = iced::gradient::Linear::new(iced::Radians(0.0))
+        .add_stop(0.0, color::BASE)
+        .add_stop(0.45, color::BASE.scale_alpha(0.75))
+        .add_stop(1.0, Color::TRANSPARENT);
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Gradient(gradient.into())),
+        ..container::Style::default()
+    }
+}
+
+/// Track of a watch-progress bar.
+pub fn container_progress_track(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::TRACK)),
+        border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+        ..container::Style::default()
+    }
+}
+
+/// Filled part of a watch-progress bar.
+pub fn container_progress_fill(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::GOLD)),
+        border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+        ..container::Style::default()
+    }
+}
+
+/// Small label on a card (badge, rating, "new").
+pub fn container_badge(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Color(color::SCRIM)),
+        border: border(Color::TRANSPARENT, 0.0, radius::SM),
+        ..container::Style::default()
+    }
+}

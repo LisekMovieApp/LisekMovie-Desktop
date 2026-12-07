@@ -24,7 +24,9 @@ Rules for this crate:
 | `ServerProbe` | Identity, `ApiLevel`, features, `setup_required`, `database_connected`. |
 | `ServerIdentity` | Address, optional `server_id` and name, version. `key()` de-duplicates servers. |
 | `ApiLevel` | `Legacy0` = compatibility mode "API 0" for servers up to `1.0.0-beta` (no `/api/system/info`); `V1` once servers report `api_version`. |
-| `ApiClient` | Client for one server: `health`, `status`, `system_info`, `login`, `me`, `change_password`, `logout`, `get_json`. Cheap to clone. `with_pinned_certificate` accepts only one certificate (self-signed home servers). |
+| `ApiClient` | Client for one server: `health`, `status`, `system_info`, `login`, `me`, `change_password`, `logout`, the browsing calls below and `get_json`. Cheap to clone. `with_pinned_certificate` accepts only one certificate (self-signed home servers). |
+| Browsing (`browse`) | `home`, `watch_list` ("Continue watching" comes from `/api/me/list`), `libraries`, `library_items(id, &LibraryQuery)` (page, size, sort, letter, title filter), `library_letters`, `library_row` (recent, recommended, popular, collections), `media_item`, `item_details`, `item_people`, `item_collection` (`None` on `204`), `collection`, `season_cards`, `season`, `search` (queries shorter than 2 characters return empty results without a request). Models are lenient: missing or `null` fields decode to defaults. |
+| `image(path, etag, last_modified)` | Fetches a `*_url` image with the session in the header (never `?token=`); returns `ImageResponse::Fresh { bytes, etag, last_modified }` or `NotModified` for a conditional request. |
 | `tls` | `fingerprint`, `display_fingerprint`, `parse_fingerprint`; `CertificateIssue::{Untrusted, Changed}` carried by `ApiError::Certificate`. |
 | `probe_pinned(address, info, sha256)` | `probe` for a server whose certificate the user accepted. |
 | `ClientInfo` | Client name, device name, installation id and version; sent at login and in the `Authorization` header. |

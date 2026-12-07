@@ -93,3 +93,132 @@ async fn live_wrong_password() {
         "{error:?}"
     );
 }
+
+/// Walks the browsing endpoints the desktop client uses (M4): every typed
+/// call must decode the real server's JSON. Read-only.
+#[tokio::test]
+async fn live_browse() {
+    use lisek_core::{ImageResponse, LibraryQuery, LibraryRow};
+    let Some(live) = live() else { return };
+    let probe = connect(&live.url, &info()).await.expect("test server");
+    let mut client = ApiClient::new(probe.identity.address, info()).unwrap();
+    client.login(&live.user, &live.pass).await.expect("login");
+
+    let home = client.home().await.expect("home");
+    let list = client.watch_list().await.expect("me/list");
+    let libraries = client.libraries().await.expect("libraries");
+    eprintln!(
+        "home: hero={} top10={} recent={} recommended={} popular={}; me/list={}; libraries={}",
+        home.hero.is_some(),
+        home.top10.len(),
+        home.recently_added.len(),
+        home.recommended.len(),
+        home.popular.len(),
+        list.len(),
+        libraries.len()
+    );
+
+    let mut saw_series = false;
+    let mut saw_movie = false;
+    for library in libraries.iter().filter(|l| l.is_video()) {
+        let page = client
+            .library_items(
+                &library.id,
+                &LibraryQuery {
+                    page: 1,
+                    page_size: 50,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("library items");
+        let letters = client
+            .library_letters(&library.id, Default::default())
+            .await
+            .expect("letters");
+        for row in [
+            LibraryRow::Recent,
+            LibraryRow::Popular,
+            LibraryRow::Recommended,
+            LibraryRow::Collections,
+        ] {
+            client.library_row(&library.id, row).await.expect("row");
+        }
+        eprintln!(
+            "library {}: {} of {} items, {} letters",
+            library.library_type,
+            page.items.len(),
+            page.total,
+            letters.len()
+        );
+
+        for item in page.items.iter().take(3) {
+            if item.is_collection() {
+                client.collection(&item.id).await.expect("collection");
+                continue;
+            }
+            client.media_item(&item.id).await.expect("media item");
+            client.item_details(&item.id).await.expect("details");
+            client.item_people(&item.id).await.expect("people");
+            if item.is_series() {
+                saw_series = true;
+                let seasons = client.season_cards(&item.id).await.expect("season cards");
+                if let Some(first) = seasons.first() {
+                    let season = client.season(&item.id, first.season).await.expect("season");
+                    assert!(!season.episodes.is_empty(), "empty season");
+                }
+            } else {
+                saw_movie = true;
+                client.item_collection(&item.id).await.expect("collection");
+            }
+            if !item.poster_url.is_empty() {
+                let image = client
+                    .image(&item.poster_url, None, None)
+                    .await
+                    .expect("poster");
+                if let ImageResponse::Fresh {
+                    bytes,
+                    etag,
+                    last_modified,
+                } = image
+                {
+                    assert!(!bytes.is_empty());
+                    if etag.is_some() || last_modified.is_some() {
+                        let again = client
+                            .image(&item.poster_url, etag.as_deref(), last_modified.as_deref())
+                            .await
+                            .expect("poster again");
+                        eprintln!(
+                            "conditional poster request: {}",
+                            matches!(again, ImageResponse::NotModified)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("saw movie: {saw_movie}, saw series: {saw_series}");
+
+    let title = home
+        .recently_added
+        .first()
+        .or(home.hero.as_ref())
+        .map(|i| i.title.chars().take(4).collect::<String>())
+        .unwrap_or_else(|| "the".to_owned());
+    let results = client.search(&title, 20).await.expect("search");
+    eprintln!(
+        "search: movies={} series={} episodes={} people={}",
+        results.movies.len(),
+        results.series.len(),
+        results.episodes.len(),
+        results.people.len()
+    );
+    assert!(
+        client
+            .search("a", 20)
+            .await
+            .expect("short query")
+            .is_empty()
+    );
+    client.logout().await.expect("logout");
+}

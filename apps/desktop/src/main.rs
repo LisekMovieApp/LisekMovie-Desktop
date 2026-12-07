@@ -4,7 +4,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod browse;
 mod i18n;
+mod images;
 mod services;
 
 use std::time::Duration;

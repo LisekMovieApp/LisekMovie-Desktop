@@ -48,6 +48,21 @@ affect playback.
   is fine). Workaround: form cards use `style::container_card`, which has no shadow. Any
   new shadowed container with live content must be checked on tiny-skia.
 
+## Images (M4)
+
+- Posters, stills, backdrops and logos are decoded, cropped to the shape they are shown in
+  and scaled down on a worker thread (`apps/desktop/src/images.rs`). The UI thread never
+  decodes a JPEG, and memory holds display-sized RGBA only (poster 260x390, still 440x248,
+  backdrop up to 1920x800). At most 400 images stay in memory; the originals are cached on
+  disk per server and revalidated with `If-None-Match` after 7 days.
+- Cropping in the loader is also a workaround: iced_tiny_skia 0.14.1 draws a raster image
+  over its whole computed bounds and ignores both `crop` and the clip of its container, so a
+  `ContentFit::Cover` image spills over the content below it. Every image handed to the
+  renderer already has its box's aspect ratio and is drawn with `ContentFit::Fill`; the hero
+  takes its height from the window width (`width / 2.4`) for the same reason.
+- Measured 2026-12-07, debug build, tiny-skia, home page of the test server maximised on a
+  1920x1080 screen with all rows loaded: 56 MB working set, 37 MB private.
+
 ## Package size (Windows x86_64)
 
 | Item | Size |

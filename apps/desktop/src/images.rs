@@ -1,0 +1,373 @@
+//! Image cache for posters, backdrops, logos and thumbnails.
+//!
+//! Images are fetched with the session in the `Authorization` header (never a
+//! `?token=` URL). Each one is kept in memory as an Iced handle and on disk
+//! under the cache directory, one folder per saved server:
+//!
+//! - a copy younger than [`FRESH_FOR`] is used as it is;
+//! - an older copy is revalidated with `If-None-Match` / `If-Modified-Since`
+//!   (the server answers `304`), and used as it is when the server is
+//!   unreachable.
+//!
+//! Images are decoded, cropped to the shape they are shown in and scaled
+//! down on a worker thread, so the UI thread never decodes a JPEG and memory
+//! holds display-sized pixels only. Cropping here is also what makes `Cover`
+//! work on the software renderer: Iced's tiny-skia backend draws an image
+//! past its bounds and ignores `crop`, so every image handed to it already
+//! has the aspect ratio of its box.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use iced::Task;
+use iced::widget::image::Handle;
+use lisek_core::{ApiClient, ImageResponse};
+
+/// How long a cached image is used without asking the server.
+pub const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Images in memory at most; older ones are dropped (they stay on disk).
+const MAX_IN_MEMORY: usize = 400;
+
+/// How an image is shown: the aspect ratio it is cropped to and the largest
+/// size it is kept at (about 1.5x the box, for HiDPI screens).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// 2:3 poster.
+    Poster,
+    /// 16:9 still or thumbnail.
+    Wide,
+    /// Wide backdrop behind a hero or detail header.
+    Backdrop,
+    /// Transparent title logo: not cropped, only scaled down.
+    Logo,
+}
+
+/// Width / height of a backdrop box.
+pub const BACKDROP_ASPECT: f32 = 2.4;
+
+impl Shape {
+    /// (aspect ratio, maximum width, maximum height).
+    fn target(self) -> (Option<f32>, u32, u32) {
+        match self {
+            Shape::Poster => (Some(2.0 / 3.0), 260, 390),
+            Shape::Wide => (Some(16.0 / 9.0), 440, 248),
+            Shape::Backdrop => (Some(BACKDROP_ASPECT), 1920, 800),
+            Shape::Logo => (None, 720, 280),
+        }
+    }
+}
+
+/// A decoded image, ready to draw.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub handle: Handle,
+    /// Size in pixels after cropping and scaling (checked by the tests).
+    #[allow(dead_code)]
+    pub width: u32,
+    #[allow(dead_code)]
+    pub height: u32,
+}
+
+/// Decodes, crops (centred) and scales down. `None` if the bytes are not an
+/// image this build can read.
+fn decode(bytes: &[u8], shape: Shape) -> Option<Picture> {
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|error| tracing::debug!(%error, "cannot decode image"))
+        .ok()?;
+    let (aspect, max_w, max_h) = shape.target();
+    let (w, h) = (decoded.width().max(1), decoded.height().max(1));
+    let cropped = match aspect {
+        Some(aspect) => {
+            let (x, y, cw, ch) = crop_box(w, h, aspect);
+            decoded.crop_imm(x, y, cw, ch)
+        }
+        None => decoded,
+    };
+    let scaled = if cropped.width() > max_w || cropped.height() > max_h {
+        cropped.resize(max_w, max_h, image::imageops::FilterType::Triangle)
+    } else {
+        cropped
+    };
+    let rgba = scaled.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(Picture {
+        handle: Handle::from_rgba(width, height, rgba.into_raw()),
+        width,
+        height,
+    })
+}
+
+/// Largest centred region of a `w` x `h` image with the given aspect ratio.
+/// Tall images keep more of their top, where faces and titles usually are.
+fn crop_box(w: u32, h: u32, aspect: f32) -> (u32, u32, u32, u32) {
+    let source = w as f32 / h as f32;
+    if source > aspect {
+        let cw = ((h as f32 * aspect).round() as u32).clamp(1, w);
+        ((w - cw) / 2, 0, cw, h)
+    } else {
+        let ch = ((w as f32 / aspect).round() as u32).clamp(1, h);
+        (0, (h - ch) / 4, w, ch)
+    }
+}
+
+/// Decodes on a plain thread so the async executor is never blocked.
+async fn decode_off_thread(bytes: Vec<u8>, shape: Shape) -> Option<Picture> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(decode(&bytes, shape));
+    });
+    rx.await.ok().flatten()
+}
+
+/// Result of loading one image.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub path: String,
+    pub picture: Option<Picture>,
+}
+
+/// In-memory handles and the disk folder of one server.
+#[derive(Debug)]
+pub struct Images {
+    dir: Option<PathBuf>,
+    handles: HashMap<String, Picture>,
+    order: Vec<String>,
+    pending: HashSet<String>,
+    failed: HashSet<String>,
+}
+
+impl Images {
+    /// `dir` is the server's cache folder; `None` keeps images in memory only.
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        Self {
+            dir,
+            handles: HashMap::new(),
+            order: Vec::new(),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+        }
+    }
+
+    /// The image, when it is loaded.
+    pub fn get(&self, path: &str) -> Option<&Picture> {
+        self.handles.get(path)
+    }
+
+    /// Starts loading the images that are not loaded or loading yet.
+    pub fn request<'a, M: Send + 'static>(
+        &mut self,
+        client: &ApiClient,
+        paths: impl IntoIterator<Item = (&'a str, Shape)>,
+        done: fn(Loaded) -> M,
+    ) -> Task<M> {
+        let mut tasks = Vec::new();
+        for (path, shape) in paths {
+            if path.is_empty()
+                || self.handles.contains_key(path)
+                || self.pending.contains(path)
+                || self.failed.contains(path)
+            {
+                continue;
+            }
+            self.pending.insert(path.to_owned());
+            let client = client.clone();
+            let path = path.to_owned();
+            let file = self.dir.as_ref().map(|d| d.join(file_name(&path)));
+            tasks.push(Task::perform(load(client, path, shape, file), done));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Stores a finished load.
+    pub fn finish(&mut self, loaded: Loaded) {
+        self.pending.remove(&loaded.path);
+        match loaded.picture {
+            Some(handle) => {
+                if self.handles.len() >= MAX_IN_MEMORY && !self.order.is_empty() {
+                    let oldest = self.order.remove(0);
+                    self.handles.remove(&oldest);
+                }
+                self.order.push(loaded.path.clone());
+                self.handles.insert(loaded.path, handle);
+            }
+            None => {
+                self.failed.insert(loaded.path);
+            }
+        }
+    }
+}
+
+/// Cache file name for a server-relative image path.
+fn file_name(path: &str) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Validators saved next to a cached image.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Meta {
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl Meta {
+    fn read(file: &Path) -> Self {
+        let text = std::fs::read_to_string(file.with_extension("meta")).unwrap_or_default();
+        let mut lines = text.lines();
+        let field = |line: Option<&str>| line.map(str::to_owned).filter(|v| !v.is_empty());
+        Meta {
+            etag: field(lines.next()),
+            last_modified: field(lines.next()),
+        }
+    }
+
+    fn write(&self, file: &Path) {
+        let text = format!(
+            "{}\n{}\n",
+            self.etag.as_deref().unwrap_or_default(),
+            self.last_modified.as_deref().unwrap_or_default()
+        );
+        if let Err(error) = std::fs::write(file.with_extension("meta"), text) {
+            tracing::debug!(%error, "cannot write image metadata");
+        }
+    }
+}
+
+async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBuf>) -> Loaded {
+    let picture = match fetch(&client, &path, file.as_deref()).await {
+        Some(bytes) => decode_off_thread(bytes, shape).await,
+        None => None,
+    };
+    Loaded { path, picture }
+}
+
+/// The image bytes: from the disk cache, revalidated, or downloaded.
+async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Option<Vec<u8>> {
+    let cached = file.and_then(|f| {
+        let age = std::fs::metadata(f)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())?;
+        Some((f, age))
+    });
+    if let Some((f, age)) = cached
+        && age < FRESH_FOR
+        && let Ok(bytes) = std::fs::read(f)
+    {
+        return Some(bytes);
+    }
+    let meta = cached.map(|(f, _)| Meta::read(f)).unwrap_or_default();
+    match client
+        .image(path, meta.etag.as_deref(), meta.last_modified.as_deref())
+        .await
+    {
+        Ok(ImageResponse::Fresh {
+            bytes,
+            etag,
+            last_modified,
+        }) => {
+            if let Some(f) = file {
+                save(
+                    f,
+                    &bytes,
+                    &Meta {
+                        etag,
+                        last_modified,
+                    },
+                );
+            }
+            Some(bytes)
+        }
+        Ok(ImageResponse::NotModified) => {
+            let f = file?;
+            touch(f);
+            std::fs::read(f).ok()
+        }
+        Err(error) => {
+            tracing::debug!(?error, "image not loaded");
+            // Offline: an old copy is better than nothing.
+            file.and_then(|f| std::fs::read(f).ok())
+        }
+    }
+}
+
+fn save(file: &Path, bytes: &[u8], meta: &Meta) {
+    if let Some(dir) = file.parent()
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        tracing::debug!(%error, "cannot create the image cache");
+        return;
+    }
+    if let Err(error) = std::fs::write(file, bytes) {
+        tracing::debug!(%error, "cannot cache image");
+        return;
+    }
+    meta.write(file);
+}
+
+/// Marks a revalidated copy as fresh again.
+fn touch(file: &Path) {
+    if let Ok(f) = std::fs::File::options().append(true).open(file) {
+        let _ = f.set_modified(SystemTime::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_are_stable_and_distinct() {
+        assert_eq!(
+            file_name("/api/media/1/poster"),
+            file_name("/api/media/1/poster")
+        );
+        assert_ne!(
+            file_name("/api/media/1/poster"),
+            file_name("/api/media/2/poster")
+        );
+        assert_eq!(file_name("x").len(), 16);
+    }
+
+    #[test]
+    fn crop_boxes() {
+        // 16:9 into a 2:3 poster: cut the sides.
+        assert_eq!(crop_box(1920, 1080, 2.0 / 3.0), (600, 0, 720, 1080));
+        // Square into 16:9: cut top and bottom, keep more of the top.
+        assert_eq!(crop_box(900, 900, 16.0 / 9.0), (0, 98, 900, 506));
+        // Already the right shape.
+        assert_eq!(crop_box(400, 600, 2.0 / 3.0), (0, 0, 400, 600));
+    }
+
+    #[test]
+    fn decode_crops_and_scales() {
+        let source = image::RgbaImage::from_pixel(1000, 1000, image::Rgba([10, 20, 30, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(source)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let poster = decode(&png, Shape::Poster).unwrap();
+        assert_eq!((poster.width, poster.height), (260, 390));
+        let logo = decode(&png, Shape::Logo).unwrap();
+        assert_eq!((logo.width, logo.height), (280, 280));
+        assert!(decode(b"not an image", Shape::Poster).is_none());
+    }
+
+    #[test]
+    fn meta_round_trip() {
+        let dir = std::env::temp_dir().join(format!("lisek-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("abc");
+        let meta = Meta {
+            etag: Some("\"v1\"".into()),
+            last_modified: None,
+        };
+        meta.write(&file);
+        assert_eq!(Meta::read(&file), meta);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

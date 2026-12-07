@@ -8,6 +8,7 @@
 //! Public API stability matters: other repositories build against it.
 
 pub mod address;
+pub mod browse;
 pub mod client;
 pub mod client_info;
 pub mod error;
@@ -17,6 +18,11 @@ pub mod server;
 pub mod tls;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};
+pub use browse::{
+    Collection, Credit, Episode, HomeFeed, ImageResponse, ItemDetails, Library, LibraryLetter,
+    LibraryPage, LibraryQuery, LibraryRow, LibrarySort, MediaItem, SearchResults, SeasonCard,
+    SeasonPage, WatchState,
+};
 pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use error::{ApiError, ErrorKind};

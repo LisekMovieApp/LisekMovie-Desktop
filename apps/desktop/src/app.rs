@@ -1,9 +1,9 @@
 //! Application state, update and view (Elm architecture).
 //!
-//! M3: saved servers, adding a server (address detection, unencrypted and
+//! Saved servers, adding a server (address detection, unencrypted and
 //! certificate warnings), signing in per server with the session kept in the
-//! OS keyring, the forced password change, signing out and removing servers.
-//! The home screen is a placeholder until M4.
+//! OS keyring, the forced password change, signing out and removing servers
+//! (M3). Once signed in, [`crate::browse::Browser`] shows the server (M4).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,7 +23,9 @@ use lisek_storage::ServerRecord;
 use lisek_ui::theme::tokens::{color, size, space as gap, text as font};
 use lisek_ui::{Icon, brand, style, widget};
 
+use crate::browse::{self, Browser};
 use crate::i18n::{Lang, tr};
+use crate::images::Images;
 use crate::services::Services;
 
 /// Start-up options of the GUI (normally all defaults).
@@ -92,7 +94,7 @@ enum CertContext {
     Saved { server_id: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Screen {
     Servers,
     AddServer(AddServerForm),
@@ -110,11 +112,8 @@ enum Screen {
     },
     Login(LoginForm),
     ChangePassword(PasswordForm),
-    /// Signed in (placeholder until M4).
-    Home {
-        server_id: String,
-        me: Option<Box<Me>>,
-    },
+    /// Signed in: browsing the server.
+    Browse(Box<Browser>),
     About,
 }
 
@@ -143,9 +142,10 @@ pub enum Message {
     RepeatPasswordChanged(String),
     SubmitPasswordChange,
     PasswordChangeDone(Box<Result<LoginResponse, ApiError>>),
-    Logout,
     LoggedOut(String, Box<Result<(), ApiError>>),
+    Browse(browse::Message),
     Key(keyboard::Event),
+    Resized(Size),
     Exit,
     Screenshot(window::Screenshot),
     PlayerProbed(Result<String, String>),
@@ -163,6 +163,8 @@ pub struct App {
     screenshot: Option<PathBuf>,
     /// Result of the libmpv probe, filled in when the about screen opens.
     player: Option<Result<String, String>>,
+    /// Window width in logical pixels.
+    width: f32,
 }
 
 impl App {
@@ -187,11 +189,16 @@ impl App {
             notice: None,
             screenshot: launch.screenshot,
             player: None,
+            width: 1280.0,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
             None => Task::none(),
         };
+        let size = window::latest()
+            .and_then(window::size)
+            .map(Message::Resized);
+        let task = Task::batch([task, size]);
         let task = if matches!(app.screen, Screen::About) {
             Task::batch([task, probe_player()])
         } else {
@@ -209,7 +216,10 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().map(Message::Key)
+        Subscription::batch([
+            keyboard::listen().map(Message::Key),
+            window::resize_events().map(|(_, size)| Message::Resized(size)),
+        ])
     }
 
     fn t(&self, key: &'static str) -> &'static str {
@@ -288,7 +298,7 @@ impl App {
             Message::RepeatPasswordChanged(v) => self.edit_password(|f| f.repeat = v),
             Message::SubmitPasswordChange => return self.submit_password_change(),
             Message::PasswordChangeDone(result) => return self.on_password_changed(*result),
-            Message::Logout => return self.logout(),
+            Message::Browse(message) => return self.on_browse(message),
             Message::LoggedOut(id, result) => {
                 if let Err(error) = *result {
                     tracing::warn!(
@@ -306,12 +316,29 @@ impl App {
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Tab) if modifiers.shift() => return operation::focus_previous(),
                 Key::Named(Named::Tab) => return operation::focus_next(),
-                Key::Named(Named::Escape) if !matches!(self.screen, Screen::Home { .. }) => {
-                    self.screen = Screen::Servers;
+                Key::Named(Named::Escape) => match &self.screen {
+                    Screen::Browse(browser) if browser.can_go_back() => {
+                        return self.on_browse(browse::Message::Back);
+                    }
+                    Screen::Browse(_) => {}
+                    _ => self.screen = Screen::Servers,
+                },
+                Key::Character(c)
+                    if modifiers.command()
+                        && c.as_str().eq_ignore_ascii_case("k")
+                        && matches!(self.screen, Screen::Browse(_)) =>
+                {
+                    return self.on_browse(browse::Message::OpenSearch);
                 }
                 _ => {}
             },
             Message::Key(_) => {}
+            Message::Resized(size) => {
+                self.width = size.width;
+                if let Screen::Browse(browser) = &mut self.screen {
+                    browser.width = size.width;
+                }
+            }
             Message::Exit => {
                 if self.screenshot.is_some() {
                     return window::latest()
@@ -500,26 +527,56 @@ impl App {
         let Ok(client) = services.client(&id) else {
             return self.show_login(id);
         };
-        self.screen = Screen::Home {
-            server_id: id.clone(),
-            me: None,
+        let images = Images::new(services.image_dir(&id));
+        let name = self.server_name(&id);
+        let check = {
+            let client = client.clone();
+            let id = id.clone();
+            Task::perform(async move { client.me().await }, move |r| {
+                Message::SessionChecked(id.clone(), Box::new(r))
+            })
         };
-        Task::perform(async move { client.me().await }, move |r| {
-            Message::SessionChecked(id.clone(), Box::new(r))
-        })
+        let (mut browser, task) = Browser::open(self.lang, id, name, client, images);
+        browser.width = self.width;
+        self.screen = Screen::Browse(Box::new(browser));
+        Task::batch([check, task.map(Message::Browse)])
+    }
+
+    fn on_browse(&mut self, message: browse::Message) -> Task<Message> {
+        let Screen::Browse(browser) = &mut self.screen else {
+            return Task::none();
+        };
+        match message {
+            browse::Message::SwitchServer => {
+                self.notice = None;
+                self.screen = Screen::Servers;
+                Task::none()
+            }
+            browse::Message::Logout => self.logout(),
+            browse::Message::SessionLost => {
+                let id = browser.server_id.clone();
+                self.on_session_checked(
+                    id,
+                    Err(ApiError::Http {
+                        status: 401,
+                        code: None,
+                        message: None,
+                        retry_after: None,
+                    }),
+                )
+            }
+            message => browser.update(message).map(Message::Browse),
+        }
     }
 
     fn on_session_checked(&mut self, id: String, result: Result<Me, ApiError>) -> Task<Message> {
         match result {
             Ok(me) if me.user.must_change_password => self.show_password_change(id),
             Ok(me) => {
-                if let Screen::Home {
-                    server_id,
-                    me: slot,
-                } = &mut self.screen
-                    && *server_id == id
+                if let Screen::Browse(browser) = &mut self.screen
+                    && browser.server_id == id
                 {
-                    *slot = Some(Box::new(me));
+                    browser.me = Some(me);
                 }
                 Task::none()
             }
@@ -548,7 +605,11 @@ impl App {
             }
             Err(e) => {
                 // Offline or server trouble: stay signed in, say what happened.
-                self.notice = Some(api_error_text(self.lang, &e));
+                let text = api_error_text(self.lang, &e);
+                match &mut self.screen {
+                    Screen::Browse(browser) => browser.notice = Some(text),
+                    _ => self.notice = Some(text),
+                }
                 Task::none()
             }
         }
@@ -729,10 +790,10 @@ impl App {
     }
 
     fn logout(&mut self) -> Task<Message> {
-        let Screen::Home { server_id, .. } = &self.screen else {
+        let Screen::Browse(browser) = &self.screen else {
             return Task::none();
         };
-        let id = server_id.clone();
+        let id = browser.server_id.clone();
         let Some(Ok(mut client)) = self.services.as_ref().map(|s| s.client(&id)) else {
             return Task::done(Message::LoggedOut(id, Box::new(Ok(()))));
         };
@@ -753,7 +814,12 @@ impl App {
             } => self.certificate_view(issue, *busy, error.as_deref()),
             Screen::Login(form) => self.login_view(form),
             Screen::ChangePassword(form) => self.password_view(form),
-            Screen::Home { server_id, me } => self.home_view(server_id, me.as_deref()),
+            Screen::Browse(browser) => {
+                return widget::page(column![
+                    browser.nav().map(Message::Browse),
+                    browser.view().map(Message::Browse),
+                ]);
+            }
             Screen::About => self.about_view(),
         };
         widget::page(column![
@@ -1124,32 +1190,6 @@ impl App {
         self.card(card)
     }
 
-    fn home_view<'a>(&'a self, server_id: &'a str, me: Option<&'a Me>) -> Element<'a, Message> {
-        let who = match me {
-            Some(me) => format!("{} {}", self.t("servers.signed_in_as"), me.user.username),
-            None => self.t("home.checking_session").to_owned(),
-        };
-        let mut card = column![
-            widget::page_title(self.server_name(server_id)),
-            text(who).size(font::SM).color(color::TEXT_BODY),
-            widget::muted(self.t("home.placeholder")),
-        ]
-        .spacing(gap::S4);
-        if let Some(notice) = &self.notice {
-            card = card.push(error_box(notice.clone()));
-        }
-        card = card.push(
-            row![
-                space().width(Length::Fill),
-                widget::secondary_button(self.t("home.switch_server"))
-                    .on_press(Message::OpenServers),
-                widget::secondary_button(self.t("auth.sign_out")).on_press(Message::Logout),
-            ]
-            .spacing(gap::S2),
-        );
-        self.card(card)
-    }
-
     /// A labelled text field. `secure` hides the input (passwords).
     fn field<'a>(
         &self,
@@ -1210,7 +1250,7 @@ fn error_box<'a>(message: String) -> Element<'a, Message> {
 }
 
 /// User-facing text for an API error.
-fn api_error_text(lang: Lang, error: &ApiError) -> String {
+pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
     let key = match error.kind() {
         ErrorKind::InvalidCredentials => "error.invalid_credentials",
         ErrorKind::SessionExpired => "auth.session_expired",
@@ -1255,7 +1295,7 @@ fn connect_error_text(lang: Lang, error: &ConnectError) -> String {
 }
 
 /// Waits without blocking an executor thread.
-async fn sleep(delay: Duration) {
+pub(crate) async fn sleep(delay: Duration) {
     let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
     std::thread::spawn(move || {
         std::thread::sleep(delay);

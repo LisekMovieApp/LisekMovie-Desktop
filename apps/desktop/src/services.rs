@@ -58,6 +58,17 @@ impl Services {
         })
     }
 
+    /// Image cache folder of a saved server: `<cache>/images/<entry id>`, or
+    /// `<LISEK_CONFIG_DIR>/cache/images/<entry id>` when that override is set.
+    /// `None` if no cache directory can be found (images stay in memory).
+    pub fn image_dir(&self, server_id: &str) -> Option<PathBuf> {
+        let base = match std::env::var_os("LISEK_CONFIG_DIR") {
+            Some(dir) => PathBuf::from(dir).join("cache"),
+            None => AppDirs::resolve().ok()?.cache,
+        };
+        Some(base.join("images").join(server_id))
+    }
+
     /// A client for a saved server, with its pinned certificate and, if one is
     /// stored, its session token.
     pub fn client(&self, server_id: &str) -> Result<ApiClient, ApiError> {
@@ -128,6 +139,12 @@ impl Services {
             self.secrets
                 .delete(&record.secret_key())
                 .map_err(|e| e.to_string())?;
+            if let Some(dir) = self.image_dir(server_id)
+                && dir.exists()
+                && let Err(error) = std::fs::remove_dir_all(&dir)
+            {
+                tracing::warn!(%error, "cannot remove the image cache of a removed server");
+            }
         }
         self.store.save().map_err(|e| e.to_string())
     }
