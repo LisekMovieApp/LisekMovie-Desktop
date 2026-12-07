@@ -75,9 +75,19 @@ if (-not (Test-Archive $archive $pin.sha256)) {
 if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
-# Windows 10+ ships bsdtar (tar.exe), which reads 7z archives.
-$tar = Join-Path $env:SystemRoot 'System32/tar.exe'
-& $tar -xf $archive -C $dest
+# Prefer 7-Zip when installed (GitHub runners have it). Otherwise use the bundled
+# bsdtar, which reads 7z only on Windows 11 23H2+ (not on Windows Server 2022).
+$sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+if (-not $sevenZip) {
+    $candidate = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+    if (Test-Path $candidate) { $sevenZip = $candidate }
+}
+if ($sevenZip) {
+    & $sevenZip x $archive "-o$dest" -y | Out-Null
+} else {
+    $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
+    & $tar -xf $archive -C $dest
+}
 if ($LASTEXITCODE -ne 0) { throw "Extraction failed ($LASTEXITCODE)" }
 if (-not (Test-Path (Join-Path $dest 'libmpv-2.dll'))) { throw 'libmpv-2.dll missing after extraction' }
 
