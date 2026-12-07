@@ -35,7 +35,8 @@ foreach ($bin in @($exe, $mpv)) {
 }
 
 # --- package -------------------------------------------------------------------
-$version = (& $exe --version).Split(' ')[1]
+# Release builds use the GUI subsystem (no console output), so read the version from Cargo.toml.
+$version = ((Get-Content (Join-Path $root 'Cargo.toml')) -match '^version\s*=' | Select-Object -First 1).Split('"')[1]
 $name = "lisekmovie-$version-windows-$MpvArch-portable"
 $stage = Join-Path $root "dist/$name"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
