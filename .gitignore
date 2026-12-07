@@ -1,0 +1,70 @@
+# =========================================================
+# LisekMovie-Desktop .gitignore
+# =========================================================
+
+# ---------- Rust ----------
+# Cargo.lock is intentionally tracked (this is an application).
+/target/
+target/
+**/*.rs.bk
+*.pdb
+
+# ---------- Packages and builds ----------
+dist/
+out/
+*.deb
+*.rpm
+*.AppImage
+*.msi
+*.exe
+!assets/**/*.exe
+*.dmg
+*.app
+*.pkg
+*.zip
+*.tar.gz
+
+# ---------- Secrets and local configuration ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+secrets/
+.lisek-test/
+
+# ---------- IDEs / editors ----------
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.iml
+*.swp
+*~
+.fleet/
+
+# ---------- Operating systems ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+.directory
+
+# ---------- Tools / AI assistants ----------
+.claude/
+.cursor/
+.aider*
+*.log
+tmp/
+.cache/
+
+# ---------- Test and profiling output ----------
+flamegraph.svg
+perf.data*
+coverage/
+*.profraw
+
+# ---------- Server clone placed inside by mistake ----------
+LisekMovie-app/
