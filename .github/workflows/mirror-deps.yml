@@ -38,4 +38,5 @@ jobs:
               --notes "Unmodified LGPL libmpv builds from https://github.com/$repo/releases/tag/$tag (mirrored for reproducible builds). Source: see THIRD_PARTY_LICENSES.md." \
               --prerelease
           fi
+          (cd mirror && sha256sum *.7z > SHA256SUMS && cat SHA256SUMS)
           gh release upload "$mirror" mirror/* --clobber

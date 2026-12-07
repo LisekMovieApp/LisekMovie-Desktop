@@ -39,13 +39,53 @@ FFmpeg; a GPL build would force the whole distributed package under GPL terms.
 
 - **`libmpv-2.dll` imports `vulkan-1.dll`** (the Khronos Vulkan loader). It is installed
   with every current GPU driver, but missing on some VMs and very old machines, where the
-  DLL would fail to load. M5 decides between bundling the loader (Apache-2.0,
-  redistributable) next to `libmpv-2.dll` and a build without the Vulkan dependency.
-  All other imports are Windows system DLLs or the Universal CRT.
+  DLL fails to load. All other imports are Windows system DLLs or the Universal CRT.
+  See "Vulkan on Windows" below for how this is handled.
 
 - The Windows package is ~110 MB unpacked, almost all libmpv. Acceptable for a video
   player; the app binary itself stays small (`docs/PERF.md`, M6).
 - Upgrading libmpv = edit `libmpv-pins.json` (file names + SHA-256), push, re-verify the
   licence flags, update `THIRD_PARTY_LICENSES.md`.
 - Building libmpv for macOS/Linux in CI is real work, scheduled with the player (M5) and
-  packaging (M6).
+  packaging (M6). See "Linux and macOS builds" below for the caching rule.
+
+## Vulkan on Windows (decided 2026-12-07)
+
+Options considered:
+
+| Option | Verdict |
+|---|---|
+| Use a libmpv build without Vulkan | Rejected for now. No maintained Windows LGPL build ships without it (zhongfly, shinchiro and the official builds all link libplacebo with Vulkan). Building our own MinGW toolchain for Windows is a lot of work to remove a ~1 MB dependency. |
+| Delay-load `vulkan-1.dll` | Not possible: the import lives in `libmpv-2.dll`, not in our executable, and we do not relink it. |
+| Bundle the Khronos loader and load it only when the system has none | **Chosen.** |
+| Start without the player and explain why | **Chosen, in every case**, as the last line of defence. |
+
+How it works:
+
+1. libmpv is loaded at run time (`lisek-player::mpv_lib`, `libloading`), never linked.
+   The app starts, browses and logs in without it.
+2. Before loading libmpv, the client tries the system `vulkan-1.dll`
+   (`LOAD_LIBRARY_SEARCH_SYSTEM32`). If that fails and `vulkan/vulkan-1.dll` exists next to
+   libmpv, it loads that copy first. Windows then resolves libmpv's import to the module
+   already in the process. The system loader always wins when present, so a newer driver
+   loader is never shadowed.
+3. The bundled loader is the Khronos Vulkan-Loader (Apache-2.0), built in CI from a pinned
+   tag and mirrored like libmpv (packaging work in M6). Without a Vulkan driver it simply
+   reports no devices; mpv on Windows renders with Direct3D 11 (`gpu-api=d3d11`) anyway.
+4. If libmpv still cannot be loaded, the player is reported as unavailable with the reason
+   (file not found, or "a library it needs is missing (often vulkan-1.dll)"). Today this shows
+   on the About screen; in M5 it shows where playback starts. `lisekmovie --check-player`
+   prints the same result (exit code 2 = unavailable) and runs in CI on both Windows runners.
+
+## Linux and macOS builds: caching rule
+
+libmpv and its LGPL dependencies for Linux and macOS are built by a separate workflow, never
+by the regular CI run:
+
+- Input is the pins file (source tarball URLs + SHA-256). The workflow runs only when the
+  pins change or by hand, like `mirror-deps.yml`.
+- Output goes to a mirror release (`deps-libmpv-<platform>-<date>`) together with a
+  `SHA256SUMS` file; the resulting archive hashes are written back into the pins file.
+- CI and the packaging scripts download from the mirror and check the hash, exactly as
+  `fetch-libmpv.ps1` does on Windows. A cache miss fails loudly instead of rebuilding.
+

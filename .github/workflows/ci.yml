@@ -98,6 +98,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: scripts/package-windows.ps1 -Target ${{ matrix.target }} -MpvArch ${{ matrix.mpv_arch }}
+      - name: Player check (portable build)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Loads libmpv-2.dll as the player will. Exit code 2 = player unavailable
+          # (e.g. no vulkan-1.dll on the runner), which must fail the build.
+          $dir = Get-ChildItem dist -Directory | Select-Object -First 1
+          $p = Start-Process -FilePath (Join-Path $dir.FullName 'lisekmovie.exe') `
+            -ArgumentList '--check-player' -PassThru -Wait -NoNewWindow `
+            -RedirectStandardOutput player.txt
+          Get-Content player.txt
+          if ($p.ExitCode -ne 0) { throw "player check failed ($($p.ExitCode))" }
       - name: GUI smoke test (portable build)
         if: runner.os == 'Windows'
         shell: pwsh
