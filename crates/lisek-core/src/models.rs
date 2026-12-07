@@ -1,0 +1,137 @@
+//! Data types the server sends and receives (subset used by the clients).
+//!
+//! Unknown fields are ignored everywhere, so newer servers stay compatible.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /api/health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    /// `"ok"` when the server is alive.
+    pub status: String,
+    /// `"lisek-server"` for a LisekMovie server.
+    pub service: String,
+    /// Server version, e.g. `1.0.0-beta`.
+    pub version: String,
+}
+
+/// `GET /api/status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    /// The first-run setup has not been completed in the web panel.
+    pub setup_required: bool,
+    /// The server can reach its database.
+    pub database_connected: bool,
+}
+
+/// `GET /api/system/info`, proposed in `proposals/SERVER_TODO.md` (P1-1) and
+/// not served by `1.0.0-beta`. Every field is optional so a partial
+/// implementation is still usable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemInfo {
+    /// Stable id of the server installation.
+    pub server_id: Option<String>,
+    /// Admin-chosen display name.
+    pub server_name: Option<String>,
+    /// `"lisek-server"`.
+    pub product: Option<String>,
+    /// Server version.
+    pub version: Option<String>,
+    /// API level, bumped on breaking changes.
+    pub api_version: Option<u32>,
+    /// Feature flags.
+    pub features: Vec<String>,
+}
+
+/// A user account (`User` in the server's OpenAPI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    /// Account id (UUID).
+    pub id: String,
+    /// Login name.
+    pub username: String,
+    /// E-mail, if set.
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Administrator account.
+    pub is_admin: bool,
+    /// Disabled accounts cannot log in.
+    pub disabled: bool,
+    /// The account must set a new password before anything else works.
+    pub must_change_password: bool,
+    /// Interface language chosen for the account, e.g. `pl`.
+    pub ui_language: String,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+}
+
+/// `GET /api/auth/me`: the signed-in account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Me {
+    /// The account.
+    #[serde(flatten)]
+    pub user: User,
+    /// `/api/users/{id}/avatar?v=…`, or `None` without an avatar.
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    /// Server default language for metadata.
+    pub server_language: String,
+}
+
+/// An opaque session token. `Debug` and `Display` never show the value, so it
+/// cannot end up in logs by accident; use [`SessionToken::expose`] to send it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionToken(String);
+
+impl SessionToken {
+    /// Wraps a token read from secure storage.
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    /// The raw token, for the `Authorization` header or secure storage only.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SessionToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionToken(<redacted>)")
+    }
+}
+
+/// `POST /api/auth/login` and `POST /api/auth/password` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginResponse {
+    /// New session token. Valid for 30 days, no refresh.
+    pub token: SessionToken,
+    /// The account.
+    pub user: User,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_is_redacted_in_debug() {
+        let t = SessionToken::new("secret-value");
+        assert!(!format!("{t:?}").contains("secret"));
+        assert_eq!(t.expose(), "secret-value");
+    }
+
+    #[test]
+    fn me_flattens_user_and_ignores_unknown_fields() {
+        let json = r#"{"id":"u1","username":"a","email":null,"is_admin":false,
+            "disabled":false,"must_change_password":false,"ui_language":"pl",
+            "created_at":"2026-01-01T00:00:00Z","server_language":"pl","new_field":1}"#;
+        let me: Me = serde_json::from_str(json).unwrap();
+        assert_eq!(me.user.username, "a");
+        assert_eq!(me.avatar_url, None);
+    }
+}

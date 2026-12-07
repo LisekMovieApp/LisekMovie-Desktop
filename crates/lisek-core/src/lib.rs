@@ -7,11 +7,26 @@
 //!
 //! Public API stability matters: other repositories build against it.
 
+pub mod address;
+pub mod client;
 pub mod client_info;
+pub mod error;
+pub mod models;
 pub mod secrets;
+pub mod server;
 
+pub use address::{AddressError, NetworkScope, Security, ServerAddress};
+pub use client::ApiClient;
 pub use client_info::ClientInfo;
+pub use error::{ApiError, ErrorKind};
+pub use models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User};
 pub use secrets::{SecretError, SecretStore};
+pub use server::{ApiLevel, Attempt, ConnectError, ServerIdentity, ServerProbe, connect, probe};
 
 /// Version of this crate (and of the desktop client built from this workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Compiles the example in README.md as a doctest, so it cannot go stale.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

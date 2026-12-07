@@ -1,0 +1,308 @@
+//! HTTP client for one LisekMovie server.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
+use reqwest::{Method, RequestBuilder};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::address::ServerAddress;
+use crate::client_info::ClientInfo;
+use crate::error::ApiError;
+use crate::models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
+
+/// Time allowed to open a connection.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Time allowed for a whole JSON request.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Client for one server. Cheap to clone; clones share the connection pool.
+///
+/// Holds at most one session token. The token is never logged; `Debug` only
+/// says whether there is one.
+#[derive(Clone)]
+pub struct ApiClient {
+    http: reqwest::Client,
+    address: ServerAddress,
+    info: Arc<ClientInfo>,
+    token: Option<SessionToken>,
+}
+
+impl fmt::Debug for ApiClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiClient")
+            .field("address", &self.address.as_str())
+            .field("client", &self.info.client)
+            .field("signed_in", &self.token.is_some())
+            .finish()
+    }
+}
+
+impl ApiClient {
+    /// Creates a client for `address`. Certificates are checked against the
+    /// operating system's trust store (per-server pinning follows in M3).
+    pub fn new(address: ServerAddress, info: ClientInfo) -> Result<Self, ApiError> {
+        Ok(Self {
+            http: build_http(&info)?,
+            address,
+            info: Arc::new(info),
+            token: None,
+        })
+    }
+
+    /// Same client with a session token (e.g. read from secure storage).
+    pub fn with_token(mut self, token: SessionToken) -> Self {
+        self.token = Some(token);
+        self
+    }
+
+    /// Replaces or clears the session token.
+    pub fn set_token(&mut self, token: Option<SessionToken>) {
+        self.token = token;
+    }
+
+    /// Current session token, if signed in.
+    pub fn token(&self) -> Option<&SessionToken> {
+        self.token.as_ref()
+    }
+
+    /// The server's base address.
+    pub fn address(&self) -> &ServerAddress {
+        &self.address
+    }
+
+    /// How this client introduces itself.
+    pub fn client_info(&self) -> &ClientInfo {
+        &self.info
+    }
+
+    // ---- public endpoints ------------------------------------------------
+
+    /// `GET /api/health`: liveness and server version.
+    pub async fn health(&self) -> Result<Health, ApiError> {
+        self.send(self.request(Method::GET, "api/health")).await
+    }
+
+    /// `GET /api/status`: setup and database state.
+    pub async fn status(&self) -> Result<Status, ApiError> {
+        self.send(self.request(Method::GET, "api/status")).await
+    }
+
+    /// `GET /api/system/info` (proposed). `Ok(None)` when the server does not
+    /// have it, which is the case for every server up to `1.0.0-beta`.
+    pub async fn system_info(&self) -> Result<Option<SystemInfo>, ApiError> {
+        match self
+            .send::<SystemInfo>(self.request(Method::GET, "api/system/info"))
+            .await
+        {
+            Ok(info) => Ok(Some(info)),
+            // Older servers: 404 from the API, or the web panel's fallback
+            // (redirect to the login page, HTML) for unknown paths.
+            Err(ApiError::Http {
+                status: 404 | 405 | 401,
+                ..
+            })
+            | Err(ApiError::Decode(_)) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
+    // ---- authentication --------------------------------------------------
+
+    /// `POST /api/auth/login`. On success the client keeps the new token.
+    ///
+    /// The password is sent once and not stored anywhere by this crate.
+    pub async fn login(
+        &mut self,
+        username: &str,
+        password: &str,
+    ) -> Result<LoginResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            username: &'a str,
+            password: &'a str,
+            client: &'a str,
+            device: &'a str,
+            device_id: &'a str,
+            // Ignored by 1.0.0-beta (no deny_unknown_fields), stored by future servers.
+            client_version: &'a str,
+        }
+        let body = Body {
+            username: username.trim(),
+            password,
+            client: &self.info.client,
+            device: &self.info.device,
+            device_id: &self.info.device_id,
+            client_version: &self.info.version,
+        };
+        let response: LoginResponse = self
+            .send(self.request(Method::POST, "api/auth/login").json(&body))
+            .await?;
+        self.token = Some(response.token.clone());
+        Ok(response)
+    }
+
+    /// `GET /api/auth/me`: the signed-in account. Also works for a session
+    /// that must change its password first.
+    pub async fn me(&self) -> Result<Me, ApiError> {
+        self.send(self.authed(Method::GET, "api/auth/me")?).await
+    }
+
+    /// `POST /api/auth/password`. The server ends the old session and returns
+    /// a new one, which the client keeps.
+    pub async fn change_password(
+        &mut self,
+        current_password: Option<&str>,
+        new_password: &str,
+    ) -> Result<LoginResponse, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            current_password: Option<&'a str>,
+            new_password: &'a str,
+        }
+        let request = self.authed(Method::POST, "api/auth/password")?.json(&Body {
+            current_password,
+            new_password,
+        });
+        let response: LoginResponse = self.send(request).await?;
+        self.token = Some(response.token.clone());
+        Ok(response)
+    }
+
+    /// `POST /api/auth/logout`. The local token is dropped even if the server
+    /// cannot be reached; the error is still returned.
+    pub async fn logout(&mut self) -> Result<(), ApiError> {
+        let request = self.authed(Method::POST, "api/auth/logout");
+        self.token = None;
+        let response: Result<serde_json::Value, _> = self.send(request?).await;
+        match response {
+            Ok(_) => Ok(()),
+            // Already gone on the server: that is what we wanted.
+            Err(e) if e.status() == Some(401) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    // ---- generic helpers -------------------------------------------------
+
+    /// `GET` a JSON endpoint with the session, e.g. `api/libraries`. For
+    /// endpoints that do not have a typed method yet.
+    pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        self.send(self.authed(Method::GET, path)?).await
+    }
+
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.http.request(method, self.address.join(path))
+    }
+
+    fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
+        let token = self.token.as_ref().ok_or(ApiError::NotSignedIn)?;
+        let mut value = HeaderValue::from_str(&authorization(&self.info, token))
+            .map_err(|_| ApiError::Setup("token is not a valid header value".to_owned()))?;
+        value.set_sensitive(true);
+        Ok(self.request(method, path).header(AUTHORIZATION, value))
+    }
+
+    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+        let response = request
+            .send()
+            .await
+            .map_err(|e| ApiError::from_reqwest(&e))?;
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let body = response
+            .bytes()
+            .await
+            .map_err(|e| ApiError::from_reqwest(&e))?;
+        if !status.is_success() {
+            let error = ApiError::from_response(status.as_u16(), retry_after.as_deref(), &body);
+            tracing::debug!(status = status.as_u16(), kind = ?error.kind(), "api error");
+            return Err(error);
+        }
+        serde_json::from_slice(&body).map_err(|e| ApiError::Decode(e.to_string()))
+    }
+}
+
+/// `Authorization: LisekMovie Client="…", Device="…", DeviceId="…", Version="…", Token="…"`.
+fn authorization(info: &ClientInfo, token: &SessionToken) -> String {
+    format!(
+        "LisekMovie Client=\"{}\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\", Token=\"{}\"",
+        header_safe(&info.client),
+        header_safe(&info.device),
+        header_safe(&info.device_id),
+        header_safe(&info.version),
+        token.expose()
+    )
+}
+
+/// Keeps a value inside its quotes: drops `"`, `\`, `,` and non-ASCII-printable characters.
+fn header_safe(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .filter(|c| !matches!(c, '"' | '\\' | ','))
+        .collect()
+}
+
+fn build_http(info: &ClientInfo) -> Result<reqwest::Client, ApiError> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|b| b.with_platform_verifier())
+        .map_err(|e| ApiError::Setup(e.to_string()))?
+        .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent(format!(
+            "{}/{}",
+            header_safe(&info.client).replace(' ', "-"),
+            header_safe(&info.version)
+        ))
+        .build()
+        .map_err(|e| ApiError::Setup(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authorization_header_format() {
+        let info = ClientInfo {
+            client: "LisekMovie Desktop".into(),
+            device: "my \"pc\", home".into(),
+            device_id: "abc".into(),
+            version: "0.1.0".into(),
+        };
+        let header = authorization(&info, &SessionToken::new("t0k"));
+        assert_eq!(
+            header,
+            "LisekMovie Client=\"LisekMovie Desktop\", Device=\"my pc home\", DeviceId=\"abc\", Version=\"0.1.0\", Token=\"t0k\""
+        );
+    }
+
+    #[test]
+    fn debug_hides_token() {
+        let client = ApiClient::new(
+            ServerAddress::parse("http://127.0.0.1:1").unwrap(),
+            ClientInfo::new("c", "d", "i"),
+        )
+        .unwrap()
+        .with_token(SessionToken::new("very-secret"));
+        let text = format!("{client:?}");
+        assert!(!text.contains("very-secret"));
+        assert!(text.contains("signed_in: true"));
+    }
+}
