@@ -4,6 +4,8 @@
 //! the embedding prototype (see `docs/ADR-001-ui-framework.md`); until then
 //! [`NullPlayer`] keeps the rest of the application buildable and testable.
 
+pub mod mpv_lib;
+
 use std::time::Duration;
 
 use thiserror::Error;

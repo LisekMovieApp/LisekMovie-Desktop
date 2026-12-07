@@ -65,6 +65,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Aplikacja łączy się wyłącznie z wybranym serwerem. Brak telemetrii.",
             "The app connects only to the server you choose. No telemetry.",
         ),
+        "about.player_checking" => ("Sprawdzanie odtwarzacza…", "Checking the player…"),
+        "about.player_ok" => ("Odtwarzacz gotowy", "Player ready"),
+        "about.player_missing" => (
+            "Odtwarzacz wideo jest niedostępny. Przeglądanie działa, ale odtwarzanie nie.",
+            "The video player is unavailable. Browsing works, playback does not.",
+        ),
         "common.back" => ("Wstecz", "Back"),
         _ => (key, key),
     };

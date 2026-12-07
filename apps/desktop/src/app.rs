@@ -78,6 +78,7 @@ pub enum Message {
     Key(keyboard::Event),
     Exit,
     Screenshot(window::Screenshot),
+    PlayerProbed(Result<String, String>),
 }
 
 /// Root application state.
@@ -88,6 +89,8 @@ pub struct App {
     servers: Vec<ServerEntry>,
     notice: Option<&'static str>,
     screenshot: Option<PathBuf>,
+    /// Result of the libmpv probe, filled in when the about screen opens.
+    player: Option<Result<String, String>>,
 }
 
 impl App {
@@ -103,6 +106,7 @@ impl App {
             servers: Vec::new(),
             notice: None,
             screenshot: launch.screenshot,
+            player: None,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(
@@ -112,6 +116,11 @@ impl App {
                 |()| Message::Exit,
             ),
             None => Task::none(),
+        };
+        let task = if matches!(app.screen, Screen::About) {
+            Task::batch([task, probe_player()])
+        } else {
+            task
         };
         (app, task)
     }
@@ -131,7 +140,13 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenServers => self.screen = Screen::Servers,
-            Message::OpenAbout => self.screen = Screen::About,
+            Message::OpenAbout => {
+                self.screen = Screen::About;
+                if self.player.is_none() {
+                    return probe_player();
+                }
+            }
+            Message::PlayerProbed(result) => self.player = Some(result),
             Message::OpenAddServer => {
                 self.notice = None;
                 self.screen = Screen::AddServer(AddServerForm::default());
@@ -358,12 +373,54 @@ impl App {
             widget::page_title(self.t("nav.about")),
             text(version).size(font::SM).color(color::TEXT_BODY),
             widget::muted(self.t("about.privacy")),
+            self.player_status(),
             widget::secondary_button(self.t("common.back")).on_press(Message::OpenServers),
         ]
         .spacing(gap::S3)
         .align_x(Alignment::Center);
         self.content(container(card).center_x(Length::Fill))
     }
+}
+
+impl App {
+    /// One line on whether video playback is available. The app works without
+    /// libmpv; only playback needs it.
+    fn player_status(&self) -> Element<'_, Message> {
+        let (line, colour) = match &self.player {
+            None => (
+                self.t("about.player_checking").to_owned(),
+                color::TEXT_MUTED,
+            ),
+            Some(Ok(version)) => (
+                format!("{} (libmpv {version})", self.t("about.player_ok")),
+                color::TEXT_BODY,
+            ),
+            Some(Err(detail)) => (
+                format!(
+                    "{}
+{detail}",
+                    self.t("about.player_missing")
+                ),
+                color::ERROR,
+            ),
+        };
+        text(line).size(font::SM).color(colour).into()
+    }
+}
+
+/// Loads libmpv on a worker thread and reports its version or the reason it
+/// is unavailable. The library is released again; the player loads it later.
+fn probe_player() -> Task<Message> {
+    Task::perform(
+        async {
+            lisek_player::mpv_lib::MpvLibrary::load_first(
+                &lisek_player::mpv_lib::default_candidates(),
+            )
+            .map(|library| library.version().to_string())
+            .map_err(|error| error.to_string())
+        },
+        Message::PlayerProbed,
+    )
 }
 
 /// Writes a window screenshot as PNG; failures are logged, not fatal.
