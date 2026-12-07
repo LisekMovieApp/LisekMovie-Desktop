@@ -1,0 +1,41 @@
+name: Mirror pinned dependencies
+
+# Upstream libmpv builds are deleted after ~30 days. This copies the pinned
+# archives into a release of this repository, so scripts/fetch-libmpv.ps1
+# keeps working. Runs when the pins change, or by hand.
+on:
+  push:
+    branches: [main]
+    paths: [scripts/libmpv-pins.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download, verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pins=scripts/libmpv-pins.json
+          repo=$(jq -r .windows.upstream_repo "$pins")
+          tag=$(jq -r .windows.upstream_tag "$pins")
+          mirror=$(jq -r .windows.mirror_tag "$pins")
+          mkdir -p mirror
+          for arch in $(jq -r '.windows.archives | keys[]' "$pins"); do
+            file=$(jq -r ".windows.archives.\"$arch\".file" "$pins")
+            sha=$(jq -r ".windows.archives.\"$arch\".sha256" "$pins")
+            curl -fsSL -o "mirror/$file" "https://github.com/$repo/releases/download/$tag/$file"
+            echo "$sha  mirror/$file" | sha256sum -c -
+          done
+          if ! gh release view "$mirror" >/dev/null 2>&1; then
+            gh release create "$mirror" --title "Dependency mirror: libmpv ($tag)" \
+              --notes "Unmodified LGPL libmpv builds from https://github.com/$repo/releases/tag/$tag (mirrored for reproducible builds). Source: see THIRD_PARTY_LICENSES.md." \
+              --prerelease
+          fi
+          gh release upload "$mirror" mirror/* --clobber
