@@ -1,0 +1,17 @@
+[package]
+name = "lisek-core"
+description = "Platform-independent LisekMovie client core: API client, models, auth, servers, capabilities"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Shared with the Android client: no UI, no OS-specific dependencies here.
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

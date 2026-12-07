@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/lisek-core",
+  "crates/lisek-player",
+  "crates/lisek-ui",
+  "crates/lisek-storage",
+  "apps/desktop",
+]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/LisekMovieApp/LisekMovie-Desktop"
+authors = ["LisekMovie contributors"]
+
+[workspace.dependencies]
+lisek-core = { path = "crates/lisek-core" }
+lisek-player = { path = "crates/lisek-player" }
+lisek-ui = { path = "crates/lisek-ui" }
+lisek-storage = { path = "crates/lisek-storage" }
+
+# Iced breaks its API between minor versions: pinned exactly, upgraded on purpose.
+iced = { version = "=0.14.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+directories = "6"
+toml = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+# Small, fast binary for weak hardware.
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev.package."*"]
+# Dependencies optimized even in debug builds: the UI stays usable while developing.
+opt-level = 2
