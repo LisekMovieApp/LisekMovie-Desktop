@@ -222,3 +222,19 @@ async fn live_browse() {
     );
     client.logout().await.expect("logout");
 }
+
+/// Reads the real GitHub release list (network). Run with
+/// `cargo test -p lisek-core --test live_server -- --ignored github`.
+#[tokio::test]
+#[ignore = "needs internet access"]
+async fn live_github_releases() {
+    let newer = lisek_core::updates::newer_release(
+        "LisekMovieApp/LisekMovie-Desktop",
+        "0.0.1-a",
+        true,
+        &info(),
+    )
+    .await
+    .expect("GitHub release list");
+    eprintln!("newer than 0.0.1-a: {newer:?}");
+}

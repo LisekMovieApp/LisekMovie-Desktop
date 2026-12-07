@@ -1,0 +1,248 @@
+//! Checking for a newer client version on GitHub Releases.
+//!
+//! The check reads the public release list of a repository
+//! (`GET https://api.github.com/repos/{owner}/{repo}/releases`) and sends no
+//! data about the user or their servers. Clients run it only when the user
+//! asks for it.
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use serde::Deserialize;
+
+use crate::client_info::ClientInfo;
+use crate::error::ApiError;
+use crate::tls::LisekVerifier;
+
+/// A published release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// Git tag, e.g. `v0.1.0-m4`.
+    pub tag: String,
+    /// Version without the leading `v`.
+    pub version: String,
+    /// Release title.
+    pub name: String,
+    /// Web page of the release (download links, notes).
+    pub url: String,
+    /// Marked as a pre-release.
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    html_url: String,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+}
+
+/// Newest release of `repo` (`owner/name`) that is newer than `current`, or
+/// `None` when `current` is up to date. Pre-releases count only when
+/// `include_prereleases` is set or `current` is a pre-release itself.
+pub async fn newer_release(
+    repo: &str,
+    current: &str,
+    include_prereleases: bool,
+    info: &ClientInfo,
+) -> Result<Option<Release>, ApiError> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(
+        LisekVerifier::new(provider.clone(), None).map_err(|e| ApiError::Setup(e.to_string()))?,
+    );
+    let http = crate::client::build_http(info, provider, verifier)?;
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let response = http
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| ApiError::from_reqwest(&e))?;
+    let status = response.status();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| ApiError::from_reqwest(&e))?;
+    if !status.is_success() {
+        return Err(ApiError::from_response(status.as_u16(), None, &body));
+    }
+    let releases: Vec<GithubRelease> =
+        serde_json::from_slice(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+    Ok(pick_newer(releases, current, include_prereleases))
+}
+
+fn pick_newer(
+    releases: Vec<GithubRelease>,
+    current: &str,
+    include_prereleases: bool,
+) -> Option<Release> {
+    let current = Version::parse(current)?;
+    let allow_pre = include_prereleases || current.pre.is_some();
+    releases
+        .into_iter()
+        .filter(|r| !r.draft && (allow_pre || !r.prerelease))
+        .filter_map(|r| {
+            let version = Version::parse(&r.tag_name)?;
+            Some((version, r))
+        })
+        .filter(|(version, _)| version.cmp(&current) == Ordering::Greater)
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(version, r)| Release {
+            version: version.to_string(),
+            name: r
+                .name
+                .filter(|n| !n.is_empty())
+                .unwrap_or(r.tag_name.clone()),
+            tag: r.tag_name,
+            url: r.html_url,
+            prerelease: r.prerelease,
+        })
+}
+
+/// `MAJOR.MINOR.PATCH[-PRE]`, ordered like SemVer, except that pre-release
+/// parts compare naturally (`m10` after `m9`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Option<String>,
+}
+
+impl Version {
+    /// Parses `1.2.3`, `v1.2.3-m4`; build metadata (`+…`) is ignored.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().trim_start_matches(['v', 'V']);
+        let text = text.split('+').next()?;
+        let (core, pre) = match text.split_once('-') {
+            Some((core, pre)) if !pre.is_empty() => (core, Some(pre.to_owned())),
+            Some(_) => return None,
+            None => (text, None),
+        };
+        let mut parts = core.split('.');
+        let mut next = || parts.next().and_then(|p| p.parse::<u64>().ok());
+        let (major, minor, patch) = (next()?, next()?, next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+            pre,
+        })
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        if let Some(pre) = &self.pre {
+            write!(f, "-{pre}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => Ordering::Equal,
+                // A release is newer than its pre-releases.
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => compare_pre(a, b),
+            })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn compare_pre(a: &str, b: &str) -> Ordering {
+    let mut left = a.split('.');
+    let mut right = b.split('.');
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => match natural(x, y) {
+                Ordering::Equal => continue,
+                other => return other,
+            },
+        }
+    }
+}
+
+/// Compares `m4` and `m10` as (`m`, 4) and (`m`, 10).
+fn natural(a: &str, b: &str) -> Ordering {
+    let split = |s: &str| {
+        let digits = s.len() - s.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let (text, number) = s.split_at(s.len() - digits);
+        (text.to_owned(), number.parse::<u64>().ok())
+    };
+    let (ta, na) = split(a);
+    let (tb, nb) = split(b);
+    ta.cmp(&tb).then(na.cmp(&nb)).then_with(|| a.cmp(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Version {
+        Version::parse(s).unwrap()
+    }
+
+    #[test]
+    fn parses_and_orders_versions() {
+        assert_eq!(v("v0.1.0-m4").to_string(), "0.1.0-m4");
+        assert!(v("0.1.0-m10") > v("0.1.0-m9"));
+        assert!(v("0.1.0") > v("0.1.0-m9"));
+        assert!(v("0.1.0-m4") > v("0.1.0-dev"));
+        assert!(v("0.2.0-m1") > v("0.1.0"));
+        assert!(v("0.1.0-m4.1") > v("0.1.0-m4"));
+        assert_eq!(v("0.1.0+build.5"), v("0.1.0"));
+        assert!(Version::parse("latest").is_none());
+        assert!(Version::parse("1.2").is_none());
+    }
+
+    fn release(tag: &str, prerelease: bool) -> GithubRelease {
+        GithubRelease {
+            tag_name: tag.into(),
+            name: None,
+            html_url: format!("https://example.invalid/{tag}"),
+            prerelease,
+            draft: false,
+        }
+    }
+
+    #[test]
+    fn picks_the_newest_newer_release() {
+        let list = || {
+            vec![
+                release("deps-libmpv-2026-12-07", true),
+                release("v0.1.0-m4", true),
+                release("v0.1.0-m5", true),
+                release("v0.0.9", false),
+            ]
+        };
+        let newer = pick_newer(list(), "0.1.0-m4", false).unwrap();
+        assert_eq!(newer.tag, "v0.1.0-m5");
+        assert!(pick_newer(list(), "0.1.0-m5", false).is_none());
+        // A stable build ignores pre-releases unless asked.
+        assert!(pick_newer(list(), "0.0.9", false).is_none());
+        assert_eq!(pick_newer(list(), "0.0.9", true).unwrap().tag, "v0.1.0-m5");
+    }
+}

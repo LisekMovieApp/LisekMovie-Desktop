@@ -15,6 +15,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Size, Subscription, Task, Theme, window};
 
 use lisek_core::tls::display_fingerprint;
+use lisek_core::updates::Release;
 use lisek_core::{
     ApiError, CertificateIssue, ConnectError, ErrorKind, LoginResponse, Me, Security,
     ServerAddress, ServerProbe,
@@ -149,6 +150,10 @@ pub enum Message {
     Exit,
     Screenshot(window::Screenshot),
     PlayerProbed(Result<String, String>),
+    CloseAbout,
+    CheckUpdates,
+    UpdateChecked(Box<Result<Option<Release>, ApiError>>),
+    OpenUrl(String),
 }
 
 /// Root application state.
@@ -165,7 +170,23 @@ pub struct App {
     player: Option<Result<String, String>>,
     /// Window width in logical pixels.
     width: f32,
+    /// Result of the last update check (about screen).
+    update: Option<UpdateState>,
+    /// Browsing state kept while the about screen is open.
+    stashed: Option<Box<Browser>>,
 }
+
+/// Where the update check stands.
+#[derive(Debug, Clone)]
+enum UpdateState {
+    Checking,
+    UpToDate,
+    Available(Release),
+    Failed(String),
+}
+
+/// Repository whose GitHub releases are the client's updates.
+const RELEASES_REPO: &str = "LisekMovieApp/LisekMovie-Desktop";
 
 impl App {
     fn new(launch: Launch) -> (Self, Task<Message>) {
@@ -190,6 +211,8 @@ impl App {
             screenshot: launch.screenshot,
             player: None,
             width: 1280.0,
+            update: None,
+            stashed: None,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -239,12 +262,64 @@ impl App {
                 self.screen = Screen::Servers;
             }
             Message::OpenAbout => {
-                self.screen = Screen::About;
+                let previous = std::mem::replace(&mut self.screen, Screen::About);
+                if let Screen::Browse(browser) = previous {
+                    self.stashed = Some(browser);
+                }
                 if self.player.is_none() {
                     return probe_player();
                 }
             }
             Message::PlayerProbed(result) => self.player = Some(result),
+            Message::CloseAbout => {
+                self.screen = match self.stashed.take() {
+                    Some(browser) => Screen::Browse(browser),
+                    None => Screen::Servers,
+                };
+            }
+            Message::CheckUpdates => {
+                if matches!(self.update, Some(UpdateState::Checking)) {
+                    return Task::none();
+                }
+                self.update = Some(UpdateState::Checking);
+                let info = self
+                    .services
+                    .as_ref()
+                    .map(|s| s.info.clone())
+                    .unwrap_or_else(|| {
+                        lisek_core::ClientInfo::new(crate::services::CLIENT_NAME, "", "")
+                    });
+                return Task::perform(
+                    async move {
+                        lisek_core::updates::newer_release(
+                            RELEASES_REPO,
+                            lisek_core::VERSION,
+                            false,
+                            &info,
+                        )
+                        .await
+                    },
+                    |r| Message::UpdateChecked(Box::new(r)),
+                );
+            }
+            Message::UpdateChecked(result) => {
+                self.update = Some(match *result {
+                    Ok(Some(release)) => UpdateState::Available(release),
+                    Ok(None) => UpdateState::UpToDate,
+                    Err(e) => {
+                        tracing::warn!(?e, "update check failed");
+                        UpdateState::Failed(api_error_text(self.lang, &e))
+                    }
+                });
+            }
+            Message::OpenUrl(url) => {
+                // Only our own release pages are opened (https, GitHub).
+                if url.starts_with("https://github.com/")
+                    && let Err(error) = open::that_detached(&url)
+                {
+                    tracing::warn!(%error, "cannot open the browser");
+                }
+            }
             Message::OpenAddServer => {
                 self.notice = None;
                 self.screen = Screen::AddServer(AddServerForm::default());
@@ -553,6 +628,7 @@ impl App {
                 Task::none()
             }
             browse::Message::Logout => self.logout(),
+            browse::Message::About => Task::done(Message::OpenAbout),
             browse::Message::SessionLost => {
                 let id = browser.server_id.clone();
                 self.on_session_checked(
@@ -1224,7 +1300,8 @@ impl App {
             text(version).size(font::SM).color(color::TEXT_BODY),
             widget::muted(self.t("about.privacy")),
             self.player_status(),
-            widget::secondary_button(self.t("common.back")).on_press(Message::OpenServers),
+            self.update_status(),
+            widget::secondary_button(self.t("common.back")).on_press(Message::CloseAbout),
         ]
         .spacing(gap::S3)
         .align_x(Alignment::Center);
@@ -1305,6 +1382,43 @@ pub(crate) async fn sleep(delay: Duration) {
 }
 
 impl App {
+    /// The update check: a button, then its result.
+    fn update_status(&self) -> Element<'_, Message> {
+        let check = widget::secondary_button(self.t("about.check_updates")).on_press_maybe(
+            (!matches!(self.update, Some(UpdateState::Checking))).then_some(Message::CheckUpdates),
+        );
+        let line: Element<'_, Message> = match &self.update {
+            None => widget::muted(self.t("about.updates_hint")).into(),
+            Some(UpdateState::Checking) => widget::muted(self.t("about.updates_checking")).into(),
+            Some(UpdateState::UpToDate) => text(self.t("about.up_to_date"))
+                .size(font::SM)
+                .color(color::SUCCESS)
+                .into(),
+            Some(UpdateState::Failed(e)) => text(format!("{}\n{e}", self.t("about.update_failed")))
+                .size(font::SM)
+                .color(color::ERROR)
+                .into(),
+            Some(UpdateState::Available(release)) => column![
+                text(format!(
+                    "{} {}",
+                    self.t("about.update_available"),
+                    release.version
+                ))
+                .size(font::SM)
+                .color(color::GOLD),
+                widget::primary_button(self.t("about.download_update"))
+                    .on_press(Message::OpenUrl(release.url.clone())),
+            ]
+            .spacing(gap::S2)
+            .align_x(Alignment::Center)
+            .into(),
+        };
+        column![check, line]
+            .spacing(gap::S2)
+            .align_x(Alignment::Center)
+            .into()
+    }
+
     /// One line on whether video playback is available. The app works without
     /// libmpv; only playback needs it.
     fn player_status(&self) -> Element<'_, Message> {

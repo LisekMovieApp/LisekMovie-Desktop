@@ -500,7 +500,7 @@ fn header_safe(value: &str) -> String {
         .collect()
 }
 
-fn build_http(
+pub(crate) fn build_http(
     info: &ClientInfo,
     provider: Arc<rustls::crypto::CryptoProvider>,
     verifier: Arc<LisekVerifier>,

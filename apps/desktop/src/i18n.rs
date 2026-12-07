@@ -229,8 +229,24 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "nav.about" => ("O aplikacji", "About"),
         "about.version" => ("Wersja", "Version"),
         "about.privacy" => (
-            "Aplikacja łączy się wyłącznie z wybranym serwerem. Brak telemetrii.",
-            "The app connects only to the server you choose. No telemetry.",
+            "Aplikacja łączy się wyłącznie z wybranym serwerem. Brak telemetrii. Aktualizacje sprawdza na GitHubie tylko po kliknięciu.",
+            "The app connects only to the server you choose. No telemetry. It checks GitHub for updates only when you click.",
+        ),
+        "about.check_updates" => ("Sprawdź aktualizacje", "Check for updates"),
+        "about.updates_hint" => (
+            "Sprawdza listę wydań na GitHubie.",
+            "Looks at the list of releases on GitHub.",
+        ),
+        "about.updates_checking" => ("Sprawdzanie…", "Checking…"),
+        "about.up_to_date" => ("Masz najnowszą wersję.", "You have the latest version."),
+        "about.update_available" => ("Dostępna jest nowa wersja:", "A new version is available:"),
+        "about.download_update" => (
+            "Pobierz ze strony wydania",
+            "Download from the release page",
+        ),
+        "about.update_failed" => (
+            "Nie udało się sprawdzić aktualizacji.",
+            "Could not check for updates.",
         ),
         "about.player_checking" => ("Sprawdzanie odtwarzacza…", "Checking the player…"),
         "about.player_ok" => ("Odtwarzacz gotowy", "Player ready"),

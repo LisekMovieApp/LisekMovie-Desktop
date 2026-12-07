@@ -163,6 +163,12 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Tag matches the workspace version
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          echo "workspace version: $version, tag: $GITHUB_REF_NAME"
+          [ "v$version" = "$GITHUB_REF_NAME" ]
       - uses: actions/download-artifact@v4
         with:
           path: artifacts

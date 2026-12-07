@@ -109,6 +109,7 @@ pub enum Message {
     SwitchServer,
     Logout,
     SessionLost,
+    About,
     // Navigation.
     Home,
     Back,
@@ -469,7 +470,9 @@ impl Browser {
     /// handled by the app before they reach this.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::SwitchServer | Message::Logout | Message::SessionLost => Task::none(),
+            Message::SwitchServer | Message::Logout | Message::SessionLost | Message::About => {
+                Task::none()
+            }
             Message::Home => {
                 if matches!(self.page, Page::Home(_)) {
                     return to_top();
@@ -888,6 +891,7 @@ impl Browser {
             tabs,
             widget::icon_button(Icon::Search).on_press(Message::OpenSearch),
             account,
+            widget::icon_button(Icon::Info).on_press(Message::About),
             widget::icon_button(Icon::Tv).on_press(Message::SwitchServer),
             widget::icon_button(Icon::Logout).on_press(Message::Logout),
         ]

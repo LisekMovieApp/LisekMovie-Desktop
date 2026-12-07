@@ -16,6 +16,7 @@ pub mod models;
 pub mod secrets;
 pub mod server;
 pub mod tls;
+pub mod updates;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};
 pub use browse::{
