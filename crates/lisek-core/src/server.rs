@@ -121,6 +121,21 @@ pub async fn probe(address: &ServerAddress, info: &ClientInfo) -> Result<ServerP
     probe_with(&client).await
 }
 
+/// Same as [`probe`], accepting only the certificate with this fingerprint
+/// (after the user trusted it; see [`crate::tls`]).
+pub async fn probe_pinned(
+    address: &ServerAddress,
+    info: &ClientInfo,
+    cert_sha256: &str,
+) -> Result<ServerProbe, ApiError> {
+    let client = ApiClient::with_pinned_certificate(
+        address.clone(),
+        info.clone(),
+        Some(cert_sha256.to_owned()),
+    )?;
+    probe_with(&client).await
+}
+
 /// Same as [`probe`], with an existing client.
 pub async fn probe_with(client: &ApiClient) -> Result<ServerProbe, ApiError> {
     let health: Health = match client.health().await {
@@ -173,10 +188,10 @@ fn build_probe(
 /// address from [`ServerAddress::candidates`] in order and returns the first
 /// LisekMovie server found.
 ///
-/// An `https` candidate that fails the TLS check is **not** silently replaced
-/// by `http`: the error is kept and returned if nothing else works, so the UI
-/// can explain it. Falling back to plain `http` only happens when `https`
-/// could not connect at all.
+/// An `https` candidate that fails the TLS or certificate check is **not**
+/// replaced by `http`: connecting stops there and the error is returned, so
+/// the UI can explain it or ask the user to trust the certificate. Falling
+/// back to plain `http` only happens when `https` could not connect at all.
 pub async fn connect(input: &str, info: &ClientInfo) -> Result<ServerProbe, ConnectError> {
     let candidates = ServerAddress::candidates(input)?;
     let mut attempts = Vec::new();
@@ -184,7 +199,7 @@ pub async fn connect(input: &str, info: &ClientInfo) -> Result<ServerProbe, Conn
         match probe(&address, info).await {
             Ok(probe) => return Ok(probe),
             Err(error) => {
-                let stop = matches!(error, ApiError::Tls(_));
+                let stop = matches!(error, ApiError::Tls(_) | ApiError::Certificate(_));
                 attempts.push(Attempt { address, error });
                 if stop {
                     break;

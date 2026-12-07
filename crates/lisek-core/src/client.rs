@@ -13,6 +13,7 @@ use crate::address::ServerAddress;
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
 use crate::models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
+use crate::tls::LisekVerifier;
 
 /// Time allowed to open a connection.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -26,6 +27,8 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct ApiClient {
     http: reqwest::Client,
+    verifier: Arc<LisekVerifier>,
+    pin: Option<String>,
     address: ServerAddress,
     info: Arc<ClientInfo>,
     token: Option<SessionToken>,
@@ -36,6 +39,7 @@ impl fmt::Debug for ApiClient {
         f.debug_struct("ApiClient")
             .field("address", &self.address.as_str())
             .field("client", &self.info.client)
+            .field("pinned", &self.pin.is_some())
             .field("signed_in", &self.token.is_some())
             .finish()
     }
@@ -43,14 +47,38 @@ impl fmt::Debug for ApiClient {
 
 impl ApiClient {
     /// Creates a client for `address`. Certificates are checked against the
-    /// operating system's trust store (per-server pinning follows in M3).
+    /// operating system's trust store.
     pub fn new(address: ServerAddress, info: ClientInfo) -> Result<Self, ApiError> {
+        Self::with_pinned_certificate(address, info, None)
+    }
+
+    /// Creates a client that accepts only the certificate with this SHA-256
+    /// fingerprint (lowercase hex, see [`crate::tls::fingerprint`]), whether
+    /// or not the system trusts it. `None` behaves like [`ApiClient::new`].
+    pub fn with_pinned_certificate(
+        address: ServerAddress,
+        info: ClientInfo,
+        cert_sha256: Option<String>,
+    ) -> Result<Self, ApiError> {
+        let pin = cert_sha256.map(|p| p.to_ascii_lowercase());
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = Arc::new(
+            LisekVerifier::new(provider.clone(), pin.clone())
+                .map_err(|e| ApiError::Setup(e.to_string()))?,
+        );
         Ok(Self {
-            http: build_http(&info)?,
+            http: build_http(&info, provider, verifier.clone())?,
+            verifier,
+            pin,
             address,
             info: Arc::new(info),
             token: None,
         })
+    }
+
+    /// Fingerprint this client is pinned to, if any.
+    pub fn pinned_certificate(&self) -> Option<&str> {
+        self.pin.as_deref()
     }
 
     /// Same client with a session token (e.g. read from secure storage).
@@ -208,26 +236,30 @@ impl ApiClient {
     }
 
     async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
-        let response = request
-            .send()
-            .await
-            .map_err(|e| ApiError::from_reqwest(&e))?;
+        let response = request.send().await.map_err(|e| self.map_error(&e))?;
         let status = response.status();
         let retry_after = response
             .headers()
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| ApiError::from_reqwest(&e))?;
+        let body = response.bytes().await.map_err(|e| self.map_error(&e))?;
         if !status.is_success() {
             let error = ApiError::from_response(status.as_u16(), retry_after.as_deref(), &body);
             tracing::debug!(status = status.as_u16(), kind = ?error.kind(), "api error");
             return Err(error);
         }
         serde_json::from_slice(&body).map_err(|e| ApiError::Decode(e.to_string()))
+    }
+}
+
+impl ApiClient {
+    fn map_error(&self, error: &reqwest::Error) -> ApiError {
+        let mapped = ApiError::from_reqwest(error);
+        match (&mapped, self.verifier.take_issue()) {
+            (ApiError::Tls(_) | ApiError::Connect(_), Some(issue)) => ApiError::Certificate(issue),
+            _ => mapped,
+        }
     }
 }
 
@@ -252,14 +284,16 @@ fn header_safe(value: &str) -> String {
         .collect()
 }
 
-fn build_http(info: &ClientInfo) -> Result<reqwest::Client, ApiError> {
-    use rustls_platform_verifier::BuilderVerifierExt;
-
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+fn build_http(
+    info: &ClientInfo,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    verifier: Arc<LisekVerifier>,
+) -> Result<reqwest::Client, ApiError> {
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .and_then(|b| b.with_platform_verifier())
         .map_err(|e| ApiError::Setup(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)

@@ -10,9 +10,11 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::address::AddressError;
+use crate::tls::CertificateIssue;
 
 /// Any failure of an API call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ApiError {
     /// The address could not be parsed.
     #[error(transparent)]
@@ -26,6 +28,12 @@ pub enum ApiError {
     /// The TLS handshake failed (untrusted or changed certificate, wrong host).
     #[error("secure connection failed: {0}")]
     Tls(String),
+    /// The certificate is not trusted or not the pinned one; the user can decide.
+    #[error("{}", match .0 {
+        CertificateIssue::Untrusted { .. } => "the server's certificate is not trusted by this system",
+        CertificateIssue::Changed { .. } => "the server's certificate has changed",
+    })]
+    Certificate(CertificateIssue),
     /// The server answered with an error status.
     #[error("server error {status}{}", code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default())]
     Http {
@@ -54,6 +62,7 @@ pub enum ApiError {
 
 /// What the UI should do about an error. Stable across server versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// Wrong user name or password, or the account is disabled.
     InvalidCredentials,
@@ -75,6 +84,10 @@ pub enum ErrorKind {
     ServerFailure,
     /// Network, timeout or TLS problem.
     Connection,
+    /// Self-signed or otherwise untrusted certificate: ask the user.
+    CertificateUntrusted,
+    /// The pinned certificate was replaced: warn the user.
+    CertificateChanged,
     /// Not a LisekMovie server or an unexpected answer.
     Incompatible,
     /// No session, bad address or local set-up problem.
@@ -87,6 +100,12 @@ impl ApiError {
         match self {
             ApiError::Http { status, code, .. } => classify(*status, code.as_deref()),
             ApiError::Connect(_) | ApiError::Timeout | ApiError::Tls(_) => ErrorKind::Connection,
+            ApiError::Certificate(CertificateIssue::Untrusted { .. }) => {
+                ErrorKind::CertificateUntrusted
+            }
+            ApiError::Certificate(CertificateIssue::Changed { .. }) => {
+                ErrorKind::CertificateChanged
+            }
             ApiError::Decode(_) | ApiError::NotLisekServer => ErrorKind::Incompatible,
             ApiError::Address(_) | ApiError::NotSignedIn | ApiError::Setup(_) => ErrorKind::Client,
         }

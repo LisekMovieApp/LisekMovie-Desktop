@@ -24,10 +24,12 @@ Rules for this crate:
 | `ServerProbe` | Identity, `ApiLevel`, features, `setup_required`, `database_connected`. |
 | `ServerIdentity` | Address, optional `server_id` and name, version. `key()` de-duplicates servers. |
 | `ApiLevel` | `Legacy0` = compatibility mode "API 0" for servers up to `1.0.0-beta` (no `/api/system/info`); `V1` once servers report `api_version`. |
-| `ApiClient` | Client for one server: `health`, `status`, `system_info`, `login`, `me`, `change_password`, `logout`, `get_json`. Cheap to clone. |
+| `ApiClient` | Client for one server: `health`, `status`, `system_info`, `login`, `me`, `change_password`, `logout`, `get_json`. Cheap to clone. `with_pinned_certificate` accepts only one certificate (self-signed home servers). |
+| `tls` | `fingerprint`, `display_fingerprint`, `parse_fingerprint`; `CertificateIssue::{Untrusted, Changed}` carried by `ApiError::Certificate`. |
+| `probe_pinned(address, info, sha256)` | `probe` for a server whose certificate the user accepted. |
 | `ClientInfo` | Client name, device name, installation id and version; sent at login and in the `Authorization` header. |
 | `SessionToken` | Opaque session token with redacted `Debug`. Sessions last 30 days, without refresh. |
-| `ApiError`, `ErrorKind` | Every failure. `kind()` gives a stable category for the UI (`InvalidCredentials`, `SessionExpired`, `PasswordChangeRequired`, `RateLimited` with `retry_after()`, `ServerNotReady`, `Connection`, ...). Status codes are mapped first, `error_code` second; a JSON body is never required. |
+| `ApiError`, `ErrorKind` | Every failure. `kind()` gives a stable category for the UI (`InvalidCredentials`, `SessionExpired`, `PasswordChangeRequired`, `RateLimited` with `retry_after()`, `ServerNotReady`, `Connection`, `CertificateUntrusted`, `CertificateChanged`, ...). Both enums are `#[non_exhaustive]`: always keep a `_` arm. Status codes are mapped first, `error_code` second; a JSON body is never required. |
 | `SecretStore` | Trait for storing tokens (OS keyring on desktop, Android Keystore on Android). |
 
 ## Example
@@ -70,7 +72,12 @@ The client is async and uses `reqwest` with `rustls` (`ring` crypto, no OpenSSL,
 `aws-lc`). It needs a Tokio runtime. Certificates are checked against the operating
 system's trust store via `rustls-platform-verifier`. On Android that verifier must be
 initialized once from Java/Kotlin (see the `rustls-platform-verifier` documentation).
-Per-server certificate pinning is added in M3.
+Per-server pinning: when the system rejects a certificate, the error is
+`ApiError::Certificate(CertificateIssue::Untrusted { sha256, .. })` (`ErrorKind::CertificateUntrusted`).
+After the user compares and accepts the fingerprint, create the client with
+`ApiClient::with_pinned_certificate(.., Some(sha256))`. A pinned server that later presents another
+certificate fails with `CertificateIssue::Changed` until the user decides again. `connect` never falls
+back from a certificate error to plain `http`.
 
 ## Tests
 

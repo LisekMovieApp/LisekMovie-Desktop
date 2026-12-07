@@ -14,6 +14,7 @@ pub mod error;
 pub mod models;
 pub mod secrets;
 pub mod server;
+pub mod tls;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};
 pub use client::ApiClient;
@@ -21,7 +22,10 @@ pub use client_info::ClientInfo;
 pub use error::{ApiError, ErrorKind};
 pub use models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User};
 pub use secrets::{SecretError, SecretStore};
-pub use server::{ApiLevel, Attempt, ConnectError, ServerIdentity, ServerProbe, connect, probe};
+pub use server::{
+    ApiLevel, Attempt, ConnectError, ServerIdentity, ServerProbe, connect, probe, probe_pinned,
+};
+pub use tls::CertificateIssue;
 
 /// Version of this crate (and of the desktop client built from this workspace).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
