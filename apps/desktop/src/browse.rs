@@ -1066,7 +1066,9 @@ impl Browser {
     /// Height of a hero or detail header: the backdrop's own aspect ratio
     /// at the window's width, so it is never cropped or stretched on screen.
     fn hero_height(&self) -> f32 {
-        (self.width / BACKDROP_ASPECT).max(160.0)
+        // Whole pixels: a fractional edge leaves a thin bright seam
+        // between the backdrop and the page below it.
+        (self.width / BACKDROP_ASPECT).max(160.0).round()
     }
 
     /// Full-width backdrop of a hero or detail header.

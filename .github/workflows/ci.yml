@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # A `v*` tag also publishes the builds as a GitHub pre-release (job `release`).
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -151,3 +153,44 @@ jobs:
             gui.png
           if-no-files-found: warn
           retention-days: 14
+
+  release:
+    name: pre-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Pack one archive per target
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir out
+          for dir in artifacts/lisekmovie-*; do
+            target="${dir#artifacts/lisekmovie-}"
+            zip=$(find "$dir" -name '*.zip' | head -1)
+            if [ -n "$zip" ]; then
+              # Windows: the portable zip (app, libmpv, Vulkan loader, licences).
+              cp "$zip" "out/lisekmovie-${GITHUB_REF_NAME}-${target}-portable.zip"
+              continue
+            fi
+            bin=$(find "$dir" -name lisekmovie -type f | head -1)
+            stage=$(mktemp -d)
+            cp "$bin" "$stage/lisekmovie"
+            chmod +x "$stage/lisekmovie"
+            cp LICENSE THIRD_PARTY_LICENSES.md README.md "$stage/"
+            tar -czf "out/lisekmovie-${GITHUB_REF_NAME}-${target}.tar.gz" -C "$stage" .
+          done
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          name: LisekMovie Desktop ${{ github.ref_name }} (preview)
+          body_path: docs/releases/${{ github.ref_name }}.md
+          files: out/*

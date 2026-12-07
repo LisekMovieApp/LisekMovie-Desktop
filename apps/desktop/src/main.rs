@@ -44,9 +44,9 @@ fn main() -> iced::Result {
 /// offers. Order: `--renderer`, then `LISEK_RENDERER`, then an explicit
 /// `ICED_BACKEND`, then the default.
 ///
-/// The default is the software renderer (tiny-skia) with wgpu as fallback: it
-/// uses about 25 MB instead of about 165 MB and does not depend on GPU drivers.
-/// See docs/PERF.md for the measurements.
+/// The default is the GPU renderer (wgpu) with the software renderer
+/// (tiny-skia) as fallback: tiny-skia uses less memory but cannot scroll a
+/// page of posters smoothly. See docs/PERF.md for the measurements.
 fn select_renderer(cli: Option<&str>) {
     let choice = cli
         .map(str::to_owned)
@@ -56,10 +56,10 @@ fn select_renderer(cli: Option<&str>) {
         Some("software" | "tiny-skia") => "tiny-skia,wgpu",
         Some(other) => {
             eprintln!("unknown renderer {other:?}, expected `software` or `gpu`");
-            "tiny-skia,wgpu"
+            "wgpu,tiny-skia"
         }
         None if std::env::var_os("ICED_BACKEND").is_some() => return,
-        None => "tiny-skia,wgpu",
+        None => "wgpu,tiny-skia",
     };
     // SAFETY: called at the very start of `main`, before logging, Iced or any
     // other code could have spawned a thread that reads the environment.

@@ -4,14 +4,14 @@ Goal: the client must run well on weak hardware ("działa na tosterze"). This fi
 measurements and the decisions taken from them. Re-measure when a milestone adds real
 content (posters, lists, playback).
 
-## Renderer: tiny-skia (software) by default
+## Renderer: wgpu (GPU) by default, tiny-skia as fallback
 
 Iced 0.14 is built with both renderers. wgpu is the GPU renderer, tiny-skia renders on the
 CPU. The renderer is chosen at start-up:
 
 | Setting | Effect |
 |---|---|
-| default | tiny-skia, falls back to wgpu if it cannot start |
+| default | wgpu, falls back to tiny-skia if it cannot start (no GPU driver, VM, RDP) |
 | `--renderer gpu` or `LISEK_RENDERER=gpu` | wgpu, falls back to tiny-skia |
 | `--renderer software` or `LISEK_RENDERER=software` | tiny-skia, falls back to wgpu |
 | `ICED_BACKEND=...` (only when neither of the above is set) | passed to Iced unchanged |
@@ -31,10 +31,22 @@ Release build (`fat LTO`, `opt-level 3`), 1280×800 window, three runs each, fir
 "Window shown" is the time until the process has a main window handle, not until the first
 frame is painted. Measured with `Process.WorkingSet64` and `PrivateMemorySize64` after 2 s.
 
-Decision: **tiny-skia is the default.** It uses about 6× less memory, starts as fast, does
+Decision in M1 (superseded in M4, see below): **tiny-skia is the default.** It uses about 6× less memory, starts as fast, does
 not depend on GPU drivers (no Vulkan/DX12 needed, works in VMs and over RDP) and is idle at
 rest. The video itself is rendered by libmpv into its own surface, so the UI renderer does not
 affect playback.
+
+### Decision revised in M4 (2026-12-07): wgpu by default
+
+With real content (a home page of poster rows, a hero backdrop, a poster grid) tiny-skia
+repaints the whole window on every scroll step on the CPU, and scrolling visibly stutters on
+the same RTX 4060 laptop (owner's test of the M4 build). It also has two rendering bugs met
+in M3/M4 (text fading under translucent shadows, images drawn past their bounds; both worked
+around, see below). wgpu scrolls smoothly and renders both cases correctly. Smooth browsing
+matters more than ~140 MB of RAM on any machine with a working GPU driver, so **wgpu is now
+the default** and tiny-skia stays as the automatic fallback and as `--renderer software` for
+machines without usable GPU drivers. To re-measure in M6 on weak hardware (integrated GPU,
+old CPU): memory and scroll smoothness of both renderers on the home page.
 
 ### Known risks, to re-check in M4 and M6
 
