@@ -9,6 +9,7 @@
 //! - Reports `POST /api/activity/heartbeat` every 30 s while playing, on
 //!   pause and when a track is left.
 
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,6 +38,8 @@ pub enum Message {
     JumpTo(usize),
     SeekDrag(f32),
     SeekRelease,
+    /// Seconds into the track (system media controls).
+    SeekTo(f64),
     Volume(f32),
     ToggleQueue,
     ToggleLyrics,
@@ -46,12 +49,18 @@ pub enum Message {
     Close,
 }
 
-static EVENTS: Mutex<Option<mpsc::UnboundedReceiver<PlayerEvent>>> = Mutex::new(None);
-static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Where a player's event receiver waits for its subscription.
+pub(crate) type EventSlot = Mutex<Option<mpsc::UnboundedReceiver<PlayerEvent>>>;
+
+static EVENTS: EventSlot = Mutex::new(None);
+static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 fn player_events(_serial: &u64) -> mpsc::UnboundedReceiver<PlayerEvent> {
-    EVENTS
-        .lock()
+    take_events(&EVENTS)
+}
+
+pub(crate) fn take_events(slot: &EventSlot) -> mpsc::UnboundedReceiver<PlayerEvent> {
+    slot.lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .unwrap_or_else(|| mpsc::unbounded().1)
@@ -90,7 +99,7 @@ impl std::fmt::Debug for AudioPlayer {
 impl AudioPlayer {
     /// Starts the player for a server; it plays once the proxy is up.
     pub fn new(lang: Lang, client: ApiClient, volume: f32) -> (Self, Task<Message>) {
-        let (player, error) = match create_player(volume) {
+        let (player, error) = match create_player(volume, &EVENTS, &SERIAL) {
             Ok(player) => (Some(player), None),
             Err(reason) => (
                 None,
@@ -336,6 +345,7 @@ impl AudioPlayer {
                 };
                 self.seek_to(f64::from(target))
             }
+            Message::SeekTo(seconds) => self.seek_to(seconds),
             Message::Volume(volume) => {
                 if let Some(player) = &mut self.player {
                     let _ = player.set_volume(f64::from(volume));
@@ -410,6 +420,34 @@ impl AudioPlayer {
             self.error = Some(format!("{} {e}", tr(self.lang, "music.player_failed")));
         }
         Task::none()
+    }
+
+    /// What the system media controls show.
+    pub fn now_playing(&self) -> Option<crate::media::NowPlaying> {
+        let track = self.current()?;
+        Some(crate::media::NowPlaying {
+            title: track.title.clone(),
+            artist: Some(track.artist.clone()).filter(|a| !a.is_empty()),
+            album: Some(track.album.clone()).filter(|a| !a.is_empty()),
+            duration: self.duration(),
+            playing: self.status.state == PlaybackState::Playing,
+        })
+    }
+
+    /// The message for a command of the system media controls.
+    pub fn media_message(&self, command: crate::media::Command) -> Option<Message> {
+        use crate::media::Command;
+        let playing = self.status.state == PlaybackState::Playing;
+        Some(match command {
+            Command::Toggle => Message::TogglePause,
+            Command::Play if !playing => Message::TogglePause,
+            Command::Pause | Command::Stop if playing => Message::TogglePause,
+            Command::Next => Message::Next,
+            Command::Previous => Message::Previous,
+            Command::SeekBy(by) => Message::SeekTo((self.position() + by).max(0.0)),
+            Command::SetPosition(at) => Message::SeekTo(at),
+            _ => return None,
+        })
     }
 
     // ---- view --------------------------------------------------------------
@@ -523,9 +561,11 @@ impl AudioPlayer {
             );
         }
         out = out.push(bar);
+        // No drop shadow: the software renderer's partial redraws would
+        // fade the text under it (see `PERF.md`).
         container(out)
             .width(Length::Fill)
-            .style(style::container_raised)
+            .style(style::container_card)
             .into()
     }
 
@@ -624,7 +664,13 @@ impl AudioPlayer {
     }
 }
 
-fn create_player(volume: f32) -> Result<MpvPlayer, String> {
+/// An audio-only libmpv player whose events go to `slot`; `serial` is
+/// bumped so the subscription picks the new receiver up.
+pub(crate) fn create_player(
+    volume: f32,
+    slot: &'static EventSlot,
+    serial: &'static AtomicU64,
+) -> Result<MpvPlayer, String> {
     let library = crate::watch::mpv_library()?;
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
@@ -643,7 +689,7 @@ fn create_player(volume: f32) -> Result<MpvPlayer, String> {
         }),
     )
     .map_err(|e| e.to_string())?;
-    *EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
-    SERIAL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
+    serial.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(player)
 }

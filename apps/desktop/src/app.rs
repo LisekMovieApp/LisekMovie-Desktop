@@ -119,6 +119,8 @@ enum Screen {
     Browse(Box<Browser>),
     /// Playing a video; the browser waits in `App::stashed`.
     Watch(Box<crate::watch::Watch>),
+    /// Reading an e-book; the browser waits in `App::stashed`.
+    Read(Box<crate::reader::Reader>),
     About,
 }
 
@@ -151,6 +153,12 @@ pub enum Message {
     Browse(browse::Message),
     Watch(crate::watch::Message),
     Audio(crate::audio::Message),
+    Book(crate::audiobook::Message),
+    Reader(crate::reader::Message),
+    /// A command of the system media controls.
+    Media(crate::media::Command),
+    /// The native id of the main window (for the media controls).
+    WindowReady(u64),
     Key(keyboard::Event),
     Resized(Size),
     /// The user closed the window.
@@ -192,6 +200,10 @@ pub struct App {
     restart_needed: bool,
     /// The music player, kept while browsing.
     audio: Option<Box<crate::audio::AudioPlayer>>,
+    /// The audiobook player, kept while browsing.
+    book: Option<Box<crate::audiobook::BookPlayer>>,
+    /// The system media controls (media keys, MPRIS, SMTC, Now Playing).
+    media: crate::media::MediaKeys,
 }
 
 /// Where the update check stands.
@@ -240,6 +252,8 @@ impl App {
             settings,
             restart_needed: false,
             audio: None,
+            book: None,
+            media: crate::media::MediaKeys::default(),
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -248,6 +262,10 @@ impl App {
         let size = window::latest()
             .and_then(window::size)
             .map(Message::Resized);
+        let raw = window::latest()
+            .and_then(window::raw_id::<Message>)
+            .map(Message::WindowReady);
+        let size = Task::batch([size, raw]);
         let mut task = Task::batch([task, size]);
         if check_updates {
             task = Task::batch([task, Task::done(Message::CheckUpdates)]);
@@ -274,11 +292,22 @@ impl App {
             window::resize_events().map(|(_, size)| Message::Resized(size)),
             window::close_requests().map(Message::CloseRequested),
         ];
+        // Only once connected: the stream takes the receiver that
+        // `attach` leaves, so it must not start before it.
+        if self.media.connected() {
+            subs.push(crate::media::subscription().map(Message::Media));
+        }
         if let Screen::Watch(watch) = &self.screen {
             subs.push(watch.subscription().map(Message::Watch));
         }
         if let Some(audio) = &self.audio {
             subs.push(audio.subscription().map(Message::Audio));
+        }
+        if let Some(book) = &self.book {
+            subs.push(book.subscription().map(Message::Book));
+        }
+        if let Screen::Read(reader) = &self.screen {
+            subs.push(reader.subscription().map(Message::Reader));
         }
         Subscription::batch(subs)
     }
@@ -304,6 +333,44 @@ impl App {
     // ---- update ------------------------------------------------------------
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        let now = self.now_playing();
+        self.media.show(now);
+        task
+    }
+
+    /// What plays now: the video, else the audiobook, else the music.
+    fn now_playing(&self) -> Option<crate::media::NowPlaying> {
+        if let Screen::Watch(watch) = &self.screen {
+            return Some(watch.now_playing());
+        }
+        if let Some(book) = &self.book {
+            return Some(book.now_playing());
+        }
+        self.audio.as_ref().and_then(|a| a.now_playing())
+    }
+
+    /// Sends a system media command to what plays now.
+    fn on_media(&mut self, command: crate::media::Command) -> Task<Message> {
+        if let Screen::Watch(watch) = &self.screen {
+            return match watch.media_message(command) {
+                Some(message) => self.on_watch(message),
+                None => Task::none(),
+            };
+        }
+        if let Some(book) = &self.book {
+            return match book.media_message(command) {
+                Some(message) => self.on_book(message),
+                None => Task::none(),
+            };
+        }
+        match self.audio.as_ref().and_then(|a| a.media_message(command)) {
+            Some(message) => self.on_audio(message),
+            None => Task::none(),
+        }
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenServers => {
                 self.notice = None;
@@ -454,8 +521,20 @@ impl App {
             Message::Key(event) if matches!(self.screen, Screen::Watch(_)) => {
                 return self.on_watch(crate::watch::Message::Key(event));
             }
+            Message::Key(event) if matches!(self.screen, Screen::Read(_)) => {
+                return self.on_reader(crate::reader::Message::Key(event));
+            }
             Message::Watch(message) => return self.on_watch(message),
             Message::Audio(message) => return self.on_audio(message),
+            Message::Book(message) => return self.on_book(message),
+            Message::Media(command) => return self.on_media(command),
+            Message::WindowReady(id) => {
+                // Not in screenshot runs (`--exit-after`): no system state.
+                if self.screenshot.is_none() {
+                    self.media.attach(Some(id));
+                }
+            }
+            Message::Reader(message) => return self.on_reader(message),
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Tab) if modifiers.shift() => return operation::focus_previous(),
                 Key::Named(Named::Tab) => return operation::focus_next(),
@@ -500,6 +579,21 @@ impl App {
                         iced::futures::future::select(report, timeout).await;
                     };
                     return Task::perform(wait, move |()| Message::CloseWindow(id));
+                }
+                // The audiobook and the reader save their place first.
+                let mut saves = Vec::new();
+                if let Some(book) = &mut self.book {
+                    saves.push(book.shutdown().map(Message::Book));
+                }
+                if let Screen::Read(reader) = &mut self.screen {
+                    saves.push(reader.save().map(Message::Reader));
+                }
+                if !saves.is_empty() {
+                    saves.push(Task::perform(
+                        sleep(Duration::from_millis(1500)),
+                        move |()| Message::CloseWindow(id),
+                    ));
+                    return Task::batch(saves);
                 }
                 return window::close(id);
             }
@@ -715,15 +809,37 @@ impl App {
             browse::Message::SwitchServer => {
                 self.notice = None;
                 self.screen = Screen::Servers;
-                self.stop_audio()
+                Task::batch([self.stop_audio(), self.stop_book()])
             }
             browse::Message::Logout => {
-                let stop = self.stop_audio();
+                let stop = Task::batch([self.stop_audio(), self.stop_book()]);
                 Task::batch([stop, self.logout()])
+            }
+            browse::Message::Books(crate::books::Message::Listen(detail, at)) => {
+                let client = browser.client();
+                let music = self.stop_audio();
+                Task::batch([music, self.start_book(client, *detail, at)])
+            }
+            browse::Message::Books(crate::books::Message::Read(detail, file)) => {
+                let client = browser.client();
+                let previous = std::mem::replace(&mut self.screen, Screen::Servers);
+                if let Screen::Browse(browser) = previous {
+                    self.stashed = Some(browser);
+                }
+                let (reader, task) = crate::reader::Reader::open(
+                    self.lang,
+                    client,
+                    *detail,
+                    &file,
+                    self.settings.reader_font_size,
+                );
+                self.screen = Screen::Read(Box::new(reader));
+                task.map(Message::Reader)
             }
             browse::Message::Music(crate::music::Message::Play(tracks, index)) => {
                 let client = browser.client();
-                let start = self.ensure_audio(client);
+                let book = self.stop_book();
+                let start = Task::batch([book, self.ensure_audio(client)]);
                 let task = match &mut self.audio {
                     Some(audio) => audio.play(tracks, index).map(Message::Audio),
                     None => Task::none(),
@@ -732,7 +848,8 @@ impl App {
             }
             browse::Message::Music(crate::music::Message::Enqueue(tracks)) => {
                 let client = browser.client();
-                let start = self.ensure_audio(client);
+                let book = self.stop_book();
+                let start = Task::batch([book, self.ensure_audio(client)]);
                 let task = match &mut self.audio {
                     Some(audio) => audio.enqueue(tracks).map(Message::Audio),
                     None => Task::none(),
@@ -813,16 +930,92 @@ impl App {
         task
     }
 
+    /// Plays an audiobook; the same book just moves to `at`.
+    fn start_book(
+        &mut self,
+        client: lisek_core::ApiClient,
+        detail: lisek_core::AudiobookDetail,
+        at: f64,
+    ) -> Task<Message> {
+        if let Some(book) = &mut self.book
+            && book.book_id() == detail.book.id
+            && book.serves(&client)
+        {
+            return book.play_at(at).map(Message::Book);
+        }
+        let old = self.stop_book();
+        let (book, task) =
+            crate::audiobook::BookPlayer::new(self.lang, client, detail, at, self.settings.volume);
+        self.book = Some(Box::new(book));
+        Task::batch([old, task.map(Message::Book), self.book_images()])
+    }
+
+    fn stop_book(&mut self) -> Task<Message> {
+        match self.book.take() {
+            Some(mut book) => book.shutdown().map(Message::Book),
+            None => Task::none(),
+        }
+    }
+
+    /// The cover for the audiobook bar.
+    fn book_images(&mut self) -> Task<Message> {
+        let paths = self.book.as_ref().map(|b| b.images()).unwrap_or_default();
+        let browser = match &mut self.screen {
+            Screen::Browse(browser) => Some(browser),
+            _ => self.stashed.as_mut(),
+        };
+        match browser {
+            Some(browser) if !paths.is_empty() => {
+                browser.request_images(paths).map(Message::Browse)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn on_book(&mut self, message: crate::audiobook::Message) -> Task<Message> {
+        if matches!(message, crate::audiobook::Message::Close) {
+            return self.stop_book();
+        }
+        match &mut self.book {
+            Some(book) => book.update(message).map(Message::Book),
+            None => Task::none(),
+        }
+    }
+
+    fn on_reader(&mut self, message: crate::reader::Message) -> Task<Message> {
+        let Screen::Read(reader) = &mut self.screen else {
+            return Task::none();
+        };
+        if matches!(message, crate::reader::Message::Close) {
+            let save = reader.save().map(Message::Reader);
+            let size = reader.font_size;
+            if (size - self.settings.reader_font_size).abs() > 0.1 {
+                self.settings.reader_font_size = size;
+                self.save_settings();
+            }
+            self.screen = match self.stashed.take() {
+                Some(browser) => Screen::Browse(browser),
+                None => Screen::Servers,
+            };
+            // The book page shows the new place once it is saved.
+            return save.chain(Task::done(Message::Browse(browse::Message::Retry)));
+        }
+        reader.update(message).map(Message::Reader)
+    }
+
     fn start_watch(
         &mut self,
         client: lisek_core::ApiClient,
         request: crate::watch::PlayRequest,
     ) -> Task<Message> {
-        // Music pauses while a video plays.
-        let pause = match &mut self.audio {
+        // Music and audiobooks pause while a video plays.
+        let mut pause = match &mut self.audio {
             Some(audio) => audio.pause().map(Message::Audio),
             None => Task::none(),
         };
+        if let Some(book) = &mut self.book {
+            pause = Task::batch([pause, book.pause().map(Message::Book)]);
+        }
         let (watch, task) = crate::watch::Watch::open(
             self.lang,
             client,
@@ -1141,9 +1334,13 @@ impl App {
                 if let Some(audio) = &self.audio {
                     page = page.push(audio.view(browser.image_cache()).map(Message::Audio));
                 }
+                if let Some(book) = &self.book {
+                    page = page.push(book.view(browser.image_cache()).map(Message::Book));
+                }
                 return widget::page(page);
             }
             Screen::Watch(watch) => return watch.view().map(Message::Watch),
+            Screen::Read(reader) => return reader.view().map(Message::Reader),
             Screen::About => self.about_view(),
         };
         widget::page(column![

@@ -56,6 +56,8 @@ impl<T> Load<T> {
 pub struct HomeData {
     feed: HomeFeed,
     continue_watching: Vec<WatchState>,
+    continue_listening: Vec<lisek_core::Audiobook>,
+    continue_reading: Vec<lisek_core::Ebook>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +107,7 @@ enum Page {
     MyList(Load<Vec<WatchState>>),
     Person(String, Load<Person>),
     Music(Box<crate::music::MusicPage>),
+    Books(Box<crate::books::BooksPage>),
 }
 
 /// Messages of the browsing screens.
@@ -136,6 +139,11 @@ pub enum Message {
     PersonLoaded(String, Box<Result<Person, ApiError>>),
     // Music pages (the player itself is the app's).
     Music(crate::music::Message),
+    // Book pages (the audiobook player and reader are the app's).
+    Books(crate::books::Message),
+    /// A book from a home row: (library id, book id).
+    OpenAudiobook(String, String),
+    OpenEbook(String, String),
     // Results.
     HomeLoaded(Box<Result<HomeData, ApiError>>),
     LibrariesLoaded(Box<Result<Vec<Library>, ApiError>>),
@@ -245,6 +253,16 @@ impl Browser {
         Task::perform(
             async move {
                 let feed = client.home().await?;
+                // Books rows: empty on servers without book libraries.
+                let continue_listening =
+                    client.audiobooks_continue().await.unwrap_or_else(|error| {
+                        tracing::debug!(?error, "continue-listening list not loaded");
+                        Vec::new()
+                    });
+                let continue_reading = client.ebooks_continue().await.unwrap_or_else(|error| {
+                    tracing::debug!(?error, "continue-reading list not loaded");
+                    Vec::new()
+                });
                 // The web app builds "Continue watching" from the per-item list.
                 let continue_watching = match client.watch_list().await {
                     Ok(list) => list
@@ -260,6 +278,8 @@ impl Browser {
                 Ok(HomeData {
                     feed,
                     continue_watching,
+                    continue_listening,
+                    continue_reading,
                 })
             },
             |r| Message::HomeLoaded(Box::new(r)),
@@ -454,10 +474,26 @@ impl Browser {
         let Some(library) = self.libraries.iter().find(|l| l.id == id).cloned() else {
             return Task::none();
         };
+        if let Some(kind) = crate::books::Kind::of(&library.library_type) {
+            let (page, task) =
+                crate::books::BooksPage::open(self.lang, self.client.clone(), library, kind);
+            let task = task.map(Message::Books);
+            if matches!(
+                self.page,
+                Page::Library(_) | Page::Music(_) | Page::Books(_)
+            ) {
+                self.page = Page::Books(Box::new(page));
+                return Task::batch([to_top(), task]);
+            }
+            return Task::batch([self.go(Page::Books(Box::new(page))), task]);
+        }
         if library.library_type == "music" {
             let (page, task) = crate::music::MusicPage::open(self.client.clone(), library);
             let task = task.map(Message::Music);
-            if matches!(self.page, Page::Library(_) | Page::Music(_)) {
+            if matches!(
+                self.page,
+                Page::Library(_) | Page::Music(_) | Page::Books(_)
+            ) {
                 self.page = Page::Music(Box::new(page));
                 return Task::batch([to_top(), task]);
             }
@@ -477,7 +513,10 @@ impl Browser {
             rows: Load::Loading,
         }));
         // Library tabs replace each other instead of stacking up.
-        if matches!(self.page, Page::Library(_) | Page::Music(_)) {
+        if matches!(
+            self.page,
+            Page::Library(_) | Page::Music(_) | Page::Books(_)
+        ) {
             self.page = page;
             return Task::batch([to_top(), task]);
         }
@@ -520,6 +559,7 @@ impl Browser {
                 self.load_person(&id)
             }
             Page::Music(page) => page.reload().map(Message::Music),
+            Page::Books(page) => page.reload().map(Message::Books),
         }
     }
 
@@ -591,6 +631,9 @@ impl Browser {
                 self.history.clear();
                 self.page = Page::Home(Load::Loading);
                 Task::batch([to_top(), self.load_home()])
+            }
+            Message::Back if matches!(&self.page, Page::Books(p) if p.has_detail() && !p.leaves_on_back()) => {
+                Task::done(Message::Books(crate::books::Message::CloseDetail))
             }
             Message::Back => match self.history.pop() {
                 Some(page) => {
@@ -732,6 +775,36 @@ impl Browser {
                 let images = self.images(images);
                 Task::batch([task.map(Message::Music), images])
             }
+            Message::Books(message) => {
+                let Page::Books(page) = &mut self.page else {
+                    return Task::none();
+                };
+                if matches!(message, crate::books::Message::CloseDetail) && page.leaves_on_back() {
+                    return self.update(Message::Back);
+                }
+                let (task, images) = page.update(message);
+                let images = self.images(images);
+                Task::batch([task.map(Message::Books), images])
+            }
+            Message::OpenAudiobook(library, id) | Message::OpenEbook(library, id) => {
+                let Some(library) = self.libraries.iter().find(|l| l.id == library).cloned() else {
+                    return Task::none();
+                };
+                let Some(kind) = crate::books::Kind::of(&library.library_type) else {
+                    return Task::none();
+                };
+                let (page, task) = crate::books::BooksPage::open_book(
+                    self.lang,
+                    self.client.clone(),
+                    library,
+                    kind,
+                    id,
+                );
+                Task::batch([
+                    self.go(Page::Books(Box::new(page))),
+                    task.map(Message::Books),
+                ])
+            }
             Message::OpenSearch => {
                 if matches!(self.page, Page::Search(_)) {
                     return operation::focus(SEARCH_INPUT);
@@ -775,6 +848,18 @@ impl Browser {
                         for entry in &data.continue_watching {
                             paths.push((continue_image(entry), Shape::Wide));
                         }
+                        paths.extend(
+                            data.continue_listening
+                                .iter()
+                                .filter_map(lisek_core::Audiobook::cover_url)
+                                .map(|c| (c, Shape::Square)),
+                        );
+                        paths.extend(
+                            data.continue_reading
+                                .iter()
+                                .filter_map(lisek_core::Ebook::cover_url)
+                                .map(|c| (c, Shape::Poster)),
+                        );
                         *load = Load::Ready(data);
                         self.images(paths)
                     }
@@ -1110,14 +1195,13 @@ impl Browser {
             matches!(self.page, Page::MyList(_)),
             Message::OpenMyList,
         ));
-        for library in self
-            .libraries
-            .iter()
-            .filter(|l| l.is_video() || l.library_type == "music")
-        {
+        for library in self.libraries.iter().filter(|l| {
+            l.is_video() || matches!(l.library_type.as_str(), "music" | "audiobooks" | "ebooks")
+        }) {
             let active = match &self.page {
                 Page::Library(state) => state.library.id == library.id,
                 Page::Music(page) => page.library_id() == library.id,
+                Page::Books(page) => page.library_id() == library.id,
                 _ => false,
             };
             tabs = tabs.push(nav_link(
@@ -1173,6 +1257,7 @@ impl Browser {
             Page::Music(page) => {
                 self.page_padded(page.view(self.lang, &self.images).map(Message::Music))
             }
+            Page::Books(page) => self.page_padded(page.view(&self.images).map(Message::Books)),
         };
         let mut page = column![];
         if let Some(notice) = &self.notice {
@@ -1250,7 +1335,9 @@ impl Browser {
         let empty = feed.hero.is_none()
             && feed.top10.is_empty()
             && feed.recently_added.is_empty()
-            && data.continue_watching.is_empty();
+            && data.continue_watching.is_empty()
+            && data.continue_listening.is_empty()
+            && data.continue_reading.is_empty();
         if empty {
             return container(
                 column![
@@ -1281,6 +1368,38 @@ impl Browser {
                     ),
                 ),
             );
+        }
+        if !data.continue_listening.is_empty() {
+            page = page.push(self.section(
+                self.t("home.row_continue_listening"),
+                carousel(data.continue_listening.iter().map(|b| {
+                    crate::books::book_card(
+                        &self.images,
+                        b.cover_url(),
+                        Shape::Square,
+                        &b.title,
+                        b.author.clone().unwrap_or_default(),
+                        b.fraction(),
+                        Message::OpenAudiobook(b.library_id.clone(), b.id.clone()),
+                    )
+                })),
+            ));
+        }
+        if !data.continue_reading.is_empty() {
+            page = page.push(self.section(
+                self.t("home.row_continue_reading"),
+                carousel(data.continue_reading.iter().map(|b| {
+                    crate::books::book_card(
+                        &self.images,
+                        b.cover_url(),
+                        Shape::Poster,
+                        &b.title,
+                        b.author.clone().unwrap_or_default(),
+                        b.progress(),
+                        Message::OpenEbook(b.library_id.clone(), b.id.clone()),
+                    )
+                })),
+            ));
         }
         for (key, items) in [
             ("home.row_top10", &feed.top10),

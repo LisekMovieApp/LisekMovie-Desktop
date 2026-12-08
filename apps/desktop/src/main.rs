@@ -5,10 +5,14 @@
 
 mod app;
 mod audio;
+mod audiobook;
+mod books;
 mod browse;
 mod i18n;
 mod images;
+mod media;
 mod music;
+mod reader;
 mod services;
 mod settings;
 mod watch;

@@ -686,6 +686,31 @@ impl Watch {
         }
     }
 
+    /// What the system media controls show.
+    pub fn now_playing(&self) -> crate::media::NowPlaying {
+        crate::media::NowPlaying {
+            title: self.request.title.clone(),
+            artist: None,
+            album: None,
+            duration: self.status.duration.map(|d| d.as_secs_f64()),
+            playing: !self.status.paused && !self.status.ended && self.player.is_some(),
+        }
+    }
+
+    /// The message for a command of the system media controls.
+    pub fn media_message(&self, command: crate::media::Command) -> Option<Message> {
+        use crate::media::Command;
+        let playing = !self.status.paused && !self.status.ended;
+        Some(match command {
+            Command::Toggle => Message::TogglePause,
+            Command::Play if !playing => Message::TogglePause,
+            Command::Pause | Command::Stop if playing => Message::TogglePause,
+            Command::Next if self.next.is_some() => Message::PlayNext,
+            Command::SeekBy(by) => Message::SeekBy(by.round() as i64),
+            _ => return None,
+        })
+    }
+
     fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed { key, .. } = event else {
             return Task::none();
