@@ -8,6 +8,7 @@ mod browse;
 mod i18n;
 mod images;
 mod services;
+mod settings;
 mod watch;
 
 use std::time::Duration;
@@ -43,7 +44,7 @@ fn main() -> iced::Result {
 
 /// Picks the Iced renderer by setting `ICED_BACKEND`, the only knob Iced 0.14
 /// offers. Order: `--renderer`, then `LISEK_RENDERER`, then an explicit
-/// `ICED_BACKEND`, then the default.
+/// `ICED_BACKEND`, then the saved setting, then the default.
 ///
 /// The default is the GPU renderer (wgpu) with the software renderer
 /// (tiny-skia) as fallback: tiny-skia uses less memory but cannot scroll a
@@ -60,7 +61,10 @@ fn select_renderer(cli: Option<&str>) {
             "wgpu,tiny-skia"
         }
         None if std::env::var_os("ICED_BACKEND").is_some() => return,
-        None => "wgpu,tiny-skia",
+        None => match saved_renderer() {
+            Some("software") => "tiny-skia,wgpu",
+            _ => "wgpu,tiny-skia",
+        },
     };
     // SAFETY: called at the very start of `main`, before logging, Iced or any
     // other code could have spawned a thread that reads the environment.
@@ -68,6 +72,12 @@ fn select_renderer(cli: Option<&str>) {
     unsafe {
         std::env::set_var("ICED_BACKEND", backends);
     }
+}
+
+/// Renderer chosen in the settings screen, if any.
+fn saved_renderer() -> Option<&'static str> {
+    let dir = services::config_dir().ok()?;
+    lisek_storage::Settings::load(&dir).renderer.as_arg()
 }
 
 /// Checks that start-up work (assets, theme, storage paths) succeeds without

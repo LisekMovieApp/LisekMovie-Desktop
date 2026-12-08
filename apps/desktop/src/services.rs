@@ -21,6 +21,17 @@ pub struct Services {
     pub persistent_secrets: bool,
     /// How this client introduces itself.
     pub info: ClientInfo,
+    /// Configuration directory (servers, settings).
+    pub config: PathBuf,
+}
+
+/// The configuration directory: `LISEK_CONFIG_DIR` (tests), else the
+/// portable or per-user one.
+pub fn config_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("LISEK_CONFIG_DIR") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(AppDirs::resolve().map_err(|e| e.to_string())?.config),
+    }
 }
 
 impl std::fmt::Debug for Services {
@@ -36,10 +47,7 @@ impl Services {
     /// Opens the config directory (`LISEK_CONFIG_DIR` overrides it, for tests
     /// and portable use), the server list and the keyring.
     pub fn open() -> Result<Self, String> {
-        let config = match std::env::var_os("LISEK_CONFIG_DIR") {
-            Some(dir) => PathBuf::from(dir),
-            None => AppDirs::resolve().map_err(|e| e.to_string())?.config,
-        };
+        let config = config_dir()?;
         let store = ServerStore::load(&config).map_err(|e| e.to_string())?;
         let installation = Installation::load_or_create(&config).map_err(|e| e.to_string())?;
         let (secrets, persistent_secrets): (Arc<dyn SecretStore>, bool) = match KeyringStore::open()
@@ -55,6 +63,7 @@ impl Services {
             secrets,
             persistent_secrets,
             info: ClientInfo::new(CLIENT_NAME, device_name(), installation.device_id),
+            config,
         })
     }
 

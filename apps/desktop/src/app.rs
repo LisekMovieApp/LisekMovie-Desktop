@@ -160,6 +160,7 @@ pub enum Message {
     PlayerProbed(Result<String, String>),
     CloseAbout,
     CheckUpdates,
+    Settings(crate::settings::Change),
     UpdateChecked(Box<Result<Option<Release>, ApiError>>),
     OpenUrl(String),
 }
@@ -184,6 +185,10 @@ pub struct App {
     update: Option<UpdateState>,
     /// Browsing state kept while the about screen is open.
     stashed: Option<Box<Browser>>,
+    /// User preferences (saved in the config directory).
+    settings: lisek_storage::Settings,
+    /// A setting changed that applies at the next start.
+    restart_needed: bool,
 }
 
 /// Where the update check stands.
@@ -202,7 +207,7 @@ impl App {
     fn new(launch: Launch) -> (Self, Task<Message>) {
         let screen = match launch.screen.as_deref() {
             Some("add-server") => Screen::AddServer(AddServerForm::default()),
-            Some("about") => Screen::About,
+            Some("about" | "settings") => Screen::About,
             _ => Screen::Servers,
         };
         let (services, storage_error) = match Services::open() {
@@ -212,6 +217,11 @@ impl App {
                 (None, Some(error))
             }
         };
+        let settings = services
+            .as_ref()
+            .map(|s| lisek_storage::Settings::load(&s.config))
+            .unwrap_or_default();
+        let check_updates = settings.check_updates && launch.exit_after.is_none();
         let app = App {
             lang: Lang::detect(),
             screen,
@@ -224,6 +234,8 @@ impl App {
             height: 800.0,
             update: None,
             stashed: None,
+            settings,
+            restart_needed: false,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -232,7 +244,10 @@ impl App {
         let size = window::latest()
             .and_then(window::size)
             .map(Message::Resized);
-        let task = Task::batch([task, size]);
+        let mut task = Task::batch([task, size]);
+        if check_updates {
+            task = Task::batch([task, Task::done(Message::CheckUpdates)]);
+        }
         let task = if matches!(app.screen, Screen::About) {
             Task::batch([task, probe_player()])
         } else {
@@ -263,6 +278,16 @@ impl App {
 
     fn t(&self, key: &'static str) -> &'static str {
         tr(self.lang, key)
+    }
+
+    fn save_settings(&mut self) {
+        let result = self
+            .services
+            .as_ref()
+            .map(|s| self.settings.save(&s.config));
+        if let Some(Err(error)) = result {
+            self.notice = Some(self.save_failed(&error.to_string()));
+        }
     }
 
     fn save_failed(&self, error: &str) -> String {
@@ -318,7 +343,22 @@ impl App {
                     |r| Message::UpdateChecked(Box::new(r)),
                 );
             }
+            Message::Settings(change) => {
+                self.restart_needed |= crate::settings::apply(&mut self.settings, change);
+                self.save_settings();
+            }
             Message::UpdateChecked(result) => {
+                // A release found by the start-up check is announced on the
+                // current screen; the settings screen shows it anyway.
+                if let Ok(Some(release)) = result.as_ref()
+                    && !matches!(self.screen, Screen::About)
+                {
+                    let line = format!("{} {}", self.t("about.update_available"), release.version);
+                    match &mut self.screen {
+                        Screen::Browse(browser) => browser.notice = Some(line),
+                        _ => self.notice = Some(line),
+                    }
+                }
                 self.update = Some(match *result {
                     Ok(Some(release)) => UpdateState::Available(release),
                     Ok(None) => UpdateState::UpToDate,
@@ -698,8 +738,13 @@ impl App {
         client: lisek_core::ApiClient,
         request: crate::watch::PlayRequest,
     ) -> Task<Message> {
-        let (watch, task) =
-            crate::watch::Watch::open(self.lang, client, request, (self.width, self.height));
+        let (watch, task) = crate::watch::Watch::open(
+            self.lang,
+            client,
+            request,
+            (self.width, self.height),
+            &self.settings,
+        );
         self.screen = Screen::Watch(Box::new(watch));
         task.map(Message::Watch)
     }
@@ -710,6 +755,15 @@ impl App {
             return Task::none();
         };
         let stop = watch.stop().map(Message::Watch);
+        if let Some(volume) = watch.volume()
+            && (volume - self.settings.volume).abs() > 0.5
+        {
+            self.settings.volume = volume;
+            self.save_settings();
+        }
+        let Screen::Watch(_) = &self.screen else {
+            return stop;
+        };
         let leave_fullscreen =
             window::latest().and_then(|id| window::set_mode(id, window::Mode::Windowed));
         self.screen = match self.stashed.take() {
@@ -1019,7 +1073,7 @@ impl App {
         .style(style::button_nav(false))
         .on_press(Message::OpenServers);
 
-        let about = widget::icon_button(Icon::Info).on_press(Message::OpenAbout);
+        let about = widget::icon_button(Icon::Settings).on_press(Message::OpenAbout);
 
         row![logo, space().width(Length::Fill), about]
             .align_y(Alignment::Center)
@@ -1406,11 +1460,34 @@ impl App {
             widget::muted(self.t("about.privacy")),
             self.player_status(),
             self.update_status(),
-            widget::secondary_button(self.t("common.back")).on_press(Message::CloseAbout),
         ]
         .spacing(gap::S3)
         .align_x(Alignment::Center);
-        self.content(container(card).center_x(Length::Fill))
+        let mut settings = column![
+            widget::page_title(self.t("nav.settings")),
+            crate::settings::view(self.lang, &self.settings).map(Message::Settings),
+        ]
+        .spacing(gap::S4);
+        if self.restart_needed {
+            settings = settings.push(
+                text(self.t("settings.restart_needed"))
+                    .size(font::SM)
+                    .color(color::GOLD),
+            );
+        }
+        let page = column![
+            container(settings)
+                .padding(gap::S6)
+                .width(Length::Fill)
+                .style(style::container_card),
+            container(card).center_x(Length::Fill),
+            container(
+                widget::secondary_button(self.t("common.back")).on_press(Message::CloseAbout)
+            )
+            .center_x(Length::Fill),
+        ]
+        .spacing(gap::S6);
+        self.content(page)
     }
 }
 

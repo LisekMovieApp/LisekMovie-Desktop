@@ -21,6 +21,7 @@ use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse
 use lisek_player::mpv::{MpvOptions, MpvPlayer};
 use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
 use lisek_player::{PlaybackState, Player, PlayerEvent, PlayerStatus, TrackKind};
+use lisek_storage::Settings;
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, widget};
 
@@ -118,6 +119,10 @@ pub struct Watch {
     size: (f32, f32),
     /// Whether subtitles are currently lifted above the control bar.
     subtitles_lifted: bool,
+    /// Count down to the next episode (else only offer it).
+    autoplay_next: bool,
+    /// Highest video height asked from the server (quality setting).
+    max_height: Option<i32>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -149,12 +154,17 @@ static EVENTS: Mutex<Option<mpsc::UnboundedReceiver<PlayerEvent>>> = Mutex::new(
 /// Increases with every player, so the event subscription restarts.
 static PLAYER_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn create_player() -> Result<(MpvPlayer, u64), String> {
+fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), String> {
     let library = mpv_library()?;
     let (sender, receiver) = mpsc::unbounded();
+    let options = MpvOptions {
+        hardware_decoding: settings.hardware_decoding,
+        preferences: settings.mpv_options(),
+        ..MpvOptions::default()
+    };
     let player = MpvPlayer::new(
         library,
-        &MpvOptions::default(),
+        &options,
         Arc::new(move |event| {
             let _ = sender.unbounded_send(event);
         }),
@@ -181,8 +191,9 @@ impl Watch {
         client: ApiClient,
         request: PlayRequest,
         size: (f32, f32),
+        settings: &Settings,
     ) -> (Self, Task<Message>) {
-        let (player, error) = match create_player() {
+        let (player, error) = match create_player(settings) {
             Ok((player, _)) => (Some(player), None),
             Err(reason) => (
                 None,
@@ -214,6 +225,8 @@ impl Watch {
             added_subtitles: Vec::new(),
             size,
             subtitles_lifted: false,
+            autoplay_next: settings.autoplay_next,
+            max_height: settings.quality.max_height(),
         };
         watch.resize(size);
         if watch.player.is_none() {
@@ -230,6 +243,7 @@ impl Watch {
             // libmpv downmixes by itself, so all 8 channels are accepted.
             client: Some(ClientCapabilities::desktop(8, (0, 0))),
             start_position_seconds: start_position.or(self.request.from_start.then_some(0.0)),
+            max_height: self.max_height,
             ..StartRequest::default()
         };
         Task::perform(
@@ -257,6 +271,15 @@ impl Watch {
             title: next.title.clone(),
             from_start: false,
         })
+    }
+
+    /// Volume the user left the player at, once a player ran.
+    pub fn volume(&self) -> Option<f32> {
+        // `status` is the default until the player reported once.
+        self.player
+            .as_ref()
+            .filter(|_| self.session.is_some())
+            .map(|p| p.status().volume as f32)
     }
 
     /// Window resized (logical pixels).
@@ -366,7 +389,7 @@ impl Watch {
             Message::Started(result) => self.on_started(*result),
             Message::NextLoaded(next) => {
                 self.next = next;
-                if self.next.is_some() && self.status.ended {
+                if self.next.is_some() && self.status.ended && self.autoplay_next {
                     self.next_deadline = Some(Instant::now() + Duration::from_secs(NEXT_COUNTDOWN));
                 }
                 Task::none()
@@ -599,7 +622,7 @@ impl Watch {
         // "ended" before the Ended event itself arrives: act on the status.
         if self.status.ended && !self.end_handled {
             self.end_handled = true;
-            if self.next.is_some() {
+            if self.next.is_some() && self.autoplay_next {
                 self.next_deadline = Some(Instant::now() + Duration::from_secs(NEXT_COUNTDOWN));
             }
             let report = self.report(ProgressEvent::Ended);

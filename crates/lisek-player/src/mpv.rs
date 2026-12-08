@@ -49,6 +49,9 @@ pub struct MpvOptions {
     pub hardware_decoding: bool,
     /// Extra mpv options, applied last (e.g. `ao=null` in tests).
     pub extra: Vec<(String, String)>,
+    /// User preferences (`alang`, `slang`, ...). Applied after `extra`; one
+    /// that this libmpv does not know is logged and skipped, not fatal.
+    pub preferences: Vec<(String, String)>,
 }
 
 impl Default for MpvOptions {
@@ -58,6 +61,7 @@ impl Default for MpvOptions {
             video: true,
             hardware_decoding: true,
             extra: Vec::new(),
+            preferences: Vec::new(),
         }
     }
 }
@@ -281,6 +285,11 @@ impl MpvPlayer {
         )?;
         for (name, value) in &options.extra {
             core.set_option(name, value)?;
+        }
+        for (name, value) in &options.preferences {
+            if let Err(error) = core.set_option(name, value) {
+                tracing::warn!(%name, %value, %error, "mpv option not applied");
+            }
         }
         // SAFETY: valid, not yet initialized handle.
         let code = unsafe { (core.api.initialize)(core.handle) };

@@ -899,7 +899,7 @@ impl Browser {
             tabs,
             widget::icon_button(Icon::Search).on_press(Message::OpenSearch),
             account,
-            widget::icon_button(Icon::Info).on_press(Message::About),
+            widget::icon_button(Icon::Settings).on_press(Message::About),
             widget::icon_button(Icon::Tv).on_press(Message::SwitchServer),
             widget::icon_button(Icon::Logout).on_press(Message::Logout),
         ]
