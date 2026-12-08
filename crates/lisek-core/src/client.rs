@@ -18,6 +18,7 @@ use crate::browse::{
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
 use crate::models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
+use crate::playback::{NextEpisode, PlaybackProgress, ProgressAck, StartRequest, StartResponse};
 use crate::tls::LisekVerifier;
 
 /// Time allowed to open a connection.
@@ -392,6 +393,63 @@ impl ApiClient {
     }
 
     // ---- generic helpers -------------------------------------------------
+
+    // ---- playback ---------------------------------------------------------
+
+    /// `POST /api/media/{id}/playback`: starts a playback session.
+    pub async fn start_playback(
+        &self,
+        item_id: &str,
+        request: &StartRequest,
+    ) -> Result<StartResponse, ApiError> {
+        let path = format!("api/media/{}/playback", segment(item_id));
+        self.send(self.authed(Method::POST, &path)?.json(request))
+            .await
+    }
+
+    /// `POST /api/telemetry/playback-progress`. A `stop` or `ended` event
+    /// ends the server session.
+    pub async fn report_progress(
+        &self,
+        progress: &PlaybackProgress,
+    ) -> Result<ProgressAck, ApiError> {
+        self.send(
+            self.authed(Method::POST, "api/telemetry/playback-progress")?
+                .json(progress),
+        )
+        .await
+    }
+
+    /// `DELETE /api/playback/{session}`: ends a session without a report.
+    /// A session the server no longer knows counts as stopped.
+    pub async fn stop_playback(&self, session_id: &str) -> Result<(), ApiError> {
+        let path = format!("api/playback/{}", segment(session_id));
+        let result: Result<Option<serde_json::Value>, _> =
+            self.send(self.authed(Method::DELETE, &path)?).await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) if e.status() == Some(404) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/media/{id}/next`: the episode after `item_id`, or `None` at
+    /// the end of a series (and for films).
+    pub async fn next_episode(&self, item_id: &str) -> Result<Option<NextEpisode>, ApiError> {
+        let path = format!("api/media/{}/next", segment(item_id));
+        match self.get_json::<Option<NextEpisode>>(&path).await {
+            Ok(next) => Ok(next.filter(|n| !n.id.is_empty())),
+            Err(e) if e.status() == Some(404) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Absolute URL of a server-relative stream or subtitle URL from
+    /// [`StartResponse`] (keeps its `?ticket=`). Contains a credential: do
+    /// not log it.
+    pub fn stream_url(&self, relative: &str) -> url::Url {
+        self.address.join(relative)
+    }
 
     /// `GET` a JSON endpoint with the session, e.g. `api/libraries`. For
     /// endpoints that do not have a typed method yet.

@@ -209,3 +209,104 @@ async fn unreachable_server_is_a_connection_error() {
     let c = ApiClient::new(ServerAddress::parse("http://127.0.0.1:9").unwrap(), info()).unwrap();
     assert_eq!(c.health().await.unwrap_err().kind(), ErrorKind::Connection);
 }
+
+// ---- playback ---------------------------------------------------------------
+
+fn signed_in(server: &MockServer) -> ApiClient {
+    client(server).with_token(SessionToken::new("tok"))
+}
+
+#[tokio::test]
+async fn playback_start_progress_stop() {
+    use lisek_core::{ClientCapabilities, PlaybackProgress, ProgressEvent, StartRequest};
+
+    let server = lisek_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/media/item-1/playback"))
+        .and(body_partial_json(
+            json!({"client": {"hls": "native"}, "start_position_seconds": 0.0}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "session_id": "sess-1", "item_id": "item-1", "title": "Film",
+            "stream_url": "/api/playback/sess-1/stream?ticket=TICKET",
+            "position_seconds": 0.0, "time_offset_seconds": 0, "mode": "direct_play",
+            "hls": false, "reasons": [], "delivered": {"video_codec": "h264", "width": 1280,
+            "height": 720, "video_copied": true, "tone_mapped": false, "audio_copied": true},
+            "audio_tracks": [], "subtitle_tracks": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/telemetry/playback-progress"))
+        .and(body_partial_json(
+            json!({"session_id": "sess-1", "event": "play"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"resume_position_seconds": 12.0, "watched": false, "next_report_seconds": 20}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/playback/sess-1"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let api = signed_in(&server);
+    let started = api
+        .start_playback(
+            "item-1",
+            &StartRequest {
+                client: Some(ClientCapabilities::desktop(2, (1920, 1080))),
+                start_position_seconds: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.session_id, "sess-1");
+    let url = api.stream_url(&started.stream_url);
+    assert_eq!(url.path(), "/api/playback/sess-1/stream");
+    assert_eq!(url.query(), Some("ticket=TICKET"));
+
+    let ack = api
+        .report_progress(&PlaybackProgress {
+            session_id: started.session_id.clone(),
+            position_seconds: 12.0,
+            duration_seconds: 100.0,
+            paused: false,
+            event: ProgressEvent::Play,
+            buffered_seconds: None,
+            dropped_frames: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ack.heartbeat().as_secs(), 20);
+    // An unknown session counts as stopped.
+    api.stop_playback("sess-1").await.unwrap();
+}
+
+#[tokio::test]
+async fn next_episode_none_at_series_end() {
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/ep-1/next"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "ep-2", "title": "Serial", "season": 1, "episode": 2,
+            "poster_url": "/p", "backdrop_url": "/b"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/ep-9/next"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let api = signed_in(&server);
+    let next = api.next_episode("ep-1").await.unwrap().unwrap();
+    assert_eq!((next.season, next.episode), (1, 2));
+    assert!(api.next_episode("ep-9").await.unwrap().is_none());
+}

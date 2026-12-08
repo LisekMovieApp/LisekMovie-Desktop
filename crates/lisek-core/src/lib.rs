@@ -13,6 +13,7 @@ pub mod client;
 pub mod client_info;
 pub mod error;
 pub mod models;
+pub mod playback;
 pub mod secrets;
 pub mod server;
 pub mod tls;
@@ -28,6 +29,10 @@ pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use error::{ApiError, ErrorKind};
 pub use models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User};
+pub use playback::{
+    AudioTrack, ClientCapabilities, NextEpisode, PlaybackMode, PlaybackProgress, ProgressAck,
+    ProgressEvent, StartRequest, StartResponse, SubtitleTrack,
+};
 pub use secrets::{SecretError, SecretStore};
 pub use server::{
     ApiLevel, Attempt, ConnectError, ServerIdentity, ServerProbe, connect, probe, probe_pinned,
