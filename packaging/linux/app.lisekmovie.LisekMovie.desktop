@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=LisekMovie
+GenericName=Media player
+GenericName[pl]=Odtwarzacz multimediów
+Comment=Client for your LisekMovie server: films, series and music
+Comment[pl]=Klient Twojego serwera LisekMovie: filmy, seriale i muzyka
+Exec=lisekmovie
+Icon=app.lisekmovie.LisekMovie
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=movies;series;music;media;mpv;
+StartupWMClass=lisekmovie

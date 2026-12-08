@@ -1,0 +1,16 @@
+{
+  "comment": "Tools used to build packages. A null sha256 puts scripts/fetch-appimagetool.sh in pin mode: it prints the hash and fails, and the hash is copied in here.",
+  "appimagetool": {
+    "version": "1.9.0",
+    "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-{arch}.AppImage",
+    "sha256": {
+      "x86_64": null,
+      "aarch64": null
+    },
+    "license": "MIT"
+  },
+  "wix": {
+    "version": "5.0.2",
+    "license": "MS-RL (build tool only, not shipped)"
+  }
+}

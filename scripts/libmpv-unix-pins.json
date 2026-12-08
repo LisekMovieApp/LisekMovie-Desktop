@@ -1,5 +1,5 @@
 {
-  "comment": "Sources of the LGPL libmpv built for Linux and macOS by .github/workflows/build-libmpv.yml (ADR-002). A null sha256 puts the workflow in pin mode: it downloads, prints the hashes and fails, and the hashes are copied in here by hand. 'git' sources are checked out at the pinned commit with submodules.",
+  "comment": "outputs: SHA-256 of each libmpv-<platform>.tar.xz of the mirror release, keyed by platform (scripts/fetch-libmpv-unix.sh checks it). Sources of the LGPL libmpv built for Linux and macOS by .github/workflows/build-libmpv.yml (ADR-002). A null sha256 puts the workflow in pin mode: it downloads, prints the hashes and fails, and the hashes are copied in here by hand. 'git' sources are checked out at the pinned commit with submodules.",
   "mirror_tag": "deps-libmpv-unix-2026-12-08",
   "sources": [
     {

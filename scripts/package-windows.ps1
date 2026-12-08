@@ -49,6 +49,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage 'vulkan') | Out-Null
 Copy-Item $vk, (Join-Path $vkDir 'LICENSE.txt') (Join-Path $stage 'vulkan')
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $root 'THIRD_PARTY_LICENSES.md') $stage
+# Portable mode: settings, sessions list and caches stay in .\data.
+Set-Content -Path (Join-Path $stage 'lisekmovie.portable') -Value 'Keep all LisekMovie data in the data folder next to this file. Delete this file to use the user profile instead.'
 
 $zip = Join-Path $root "dist/$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

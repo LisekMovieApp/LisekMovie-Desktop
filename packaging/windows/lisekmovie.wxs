@@ -1,0 +1,36 @@
+<!--
+  WiX v5 source of the Windows installer (scripts/package-windows-msi.ps1).
+  Per-machine install into Program Files\LisekMovie with a Start menu
+  shortcut. The files are the portable folder (app, libmpv, Vulkan loader,
+  licences) without the portable marker, so data goes to %APPDATA%.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="LisekMovie"
+           Manufacturer="LisekMovie"
+           Version="$(var.Version)"
+           UpgradeCode="6b4f1d2e-7c53-4f0a-9a63-2f1d8a3c5e71"
+           Scope="perMachine"
+           Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of LisekMovie is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/LisekMovieApp/lisekmovie-desktop" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="LisekMovie" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="LisekMovie">
+      <Files Directory="INSTALLFOLDER" Include="$(var.SourceDir)\**">
+        <Exclude Files="$(var.SourceDir)\lisekmovie.portable" />
+      </Files>
+      <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="b0c4a1f6-23d9-4e38-9c51-7d0e6f2a9b14">
+        <Shortcut Id="AppShortcut" Name="LisekMovie" Target="[INSTALLFOLDER]lisekmovie.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\LisekMovie" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

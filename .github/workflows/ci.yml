@@ -124,6 +124,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: scripts/package-windows.ps1 -Target ${{ matrix.target }} -MpvArch ${{ matrix.mpv_arch }}
+      - name: Installer (.msi)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          scripts/package-windows-msi.ps1 -MpvArch ${{ matrix.mpv_arch }}
       - name: Player check (portable build)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -163,15 +169,84 @@ jobs:
             target/${{ matrix.target }}/release/lisekmovie
             target/${{ matrix.target }}/release/lisekmovie.exe
             dist/*.zip
+            dist/*.msi
             dist/*.sha256
             gui.png
           if-no-files-found: warn
           retention-days: 14
 
+  package-unix:
+    # Linux and macOS packages with the bundled LGPL libmpv. Needs the libmpv
+    # mirror release (build-libmpv.yml) and its hashes in
+    # scripts/libmpv-unix-pins.json, so it runs for tags and by hand only.
+    name: package ${{ matrix.target }}
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux packages are built on Ubuntu 20.04, so they need glibc 2.31 at most.
+          - { os: ubuntu-22.04, container: "ubuntu:20.04", target: x86_64-unknown-linux-gnu, platform: linux-x86_64, arch: x86_64 }
+          - { os: ubuntu-22.04-arm, container: "ubuntu:20.04", target: aarch64-unknown-linux-gnu, platform: linux-aarch64, arch: aarch64 }
+          - { os: macos-15-intel, container: "", target: x86_64-apple-darwin, platform: macos-x86_64, arch: x86_64 }
+          - { os: macos-15, container: "", target: aarch64-apple-darwin, platform: macos-aarch64, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Tools (Ubuntu 20.04 container)
+        if: runner.os == 'Linux'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git jq file \
+            build-essential pkg-config xz-utils binutils dpkg-dev libfuse2
+          # gh for the mirror download (falls back to curl if missing).
+          apt-get install -y -qq gh 2>/dev/null || true
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p lisekmovie
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+      - name: Fetch libmpv
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-libmpv-unix.sh ${{ matrix.platform }}
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          MAX_GLIBC=2.31 STRICT_GLIBC=1 scripts/check-linux-deps.sh target/${{ matrix.target }}/release/lisekmovie
+          # appimagetool is itself an AppImage; containers have no FUSE.
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          export APPIMAGETOOL="$(scripts/fetch-appimagetool.sh ${{ matrix.arch }})"
+          scripts/package-linux.sh ${{ matrix.target }} ${{ matrix.arch }}
+          # The bundled player must load from the package layout.
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP"/lisekmovie-*/lisekmovie --check-player
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/package-macos.sh ${{ matrix.target }} ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.sha256
+          retention-days: 14
+
   release:
-    name: pre-release
+    name: release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, package-unix]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -186,31 +261,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Pack one archive per target
+      - name: Collect packages
         shell: bash
         run: |
           set -euo pipefail
           mkdir out
-          for dir in artifacts/lisekmovie-*; do
-            target="${dir#artifacts/lisekmovie-}"
-            zip=$(find "$dir" -name '*.zip' | head -1)
-            if [ -n "$zip" ]; then
-              # Windows: the portable zip (app, libmpv, Vulkan loader, licences).
-              cp "$zip" "out/lisekmovie-${GITHUB_REF_NAME}-${target}-portable.zip"
-              continue
-            fi
-            bin=$(find "$dir" -name lisekmovie -type f | head -1)
-            stage=$(mktemp -d)
-            cp "$bin" "$stage/lisekmovie"
-            chmod +x "$stage/lisekmovie"
-            cp LICENSE THIRD_PARTY_LICENSES.md README.md "$stage/"
-            tar -czf "out/lisekmovie-${GITHUB_REF_NAME}-${target}.tar.gz" -C "$stage" .
-          done
+          # Windows: installer and portable zip. Linux/macOS: AppImage, .deb,
+          # portable tar.gz and .dmg, all with libmpv inside.
+          find artifacts \( -name '*.msi' -o -name '*.zip' -o -name '*.AppImage' \
+            -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.dmg' \) -exec cp {} out/ \;
           (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
       - name: Publish pre-release
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: true
-          name: LisekMovie Desktop ${{ github.ref_name }} (preview)
+          # v0.1.0 is a release; v0.1.0-m5, v0.2.0-rc1 and similar are previews.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          name: LisekMovie Desktop ${{ github.ref_name }}
           body_path: docs/releases/${{ github.ref_name }}.md
           files: out/*
