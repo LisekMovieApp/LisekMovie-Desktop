@@ -10,6 +10,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::address::ServerAddress;
+use crate::books::{
+    Audiobook, AudiobookDetail, AudiobookProgress, Bookmark, BooksQuery, ComicInfo, Ebook,
+    EbookDetail, EbookProgress,
+};
 use crate::browse::{
     Collection, Credit, FlagsUpdate, HomeFeed, ImageResponse, ItemDetails, ItemFlags,
     LettersResponse, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, MediaItem,
@@ -586,6 +590,138 @@ impl ApiClient {
         Ok(())
     }
 
+    // ---- books ----------------------------------------------------------------
+
+    /// `GET /api/audiobooks/{library}/books`.
+    pub async fn audiobooks(
+        &self,
+        library_id: &str,
+        query: &BooksQuery,
+    ) -> Result<Vec<Audiobook>, ApiError> {
+        let params = books_params(query);
+        self.get_json(&format!(
+            "api/audiobooks/{}/books?{params}",
+            segment(library_id)
+        ))
+        .await
+    }
+
+    /// `GET /api/audiobooks/books/{id}`.
+    pub async fn audiobook(&self, id: &str) -> Result<AudiobookDetail, ApiError> {
+        self.get_json(&format!("api/audiobooks/books/{}", segment(id)))
+            .await
+    }
+
+    /// `GET /api/audiobooks/continue`: books the viewer is listening to.
+    pub async fn audiobooks_continue(&self) -> Result<Vec<Audiobook>, ApiError> {
+        self.get_json("api/audiobooks/continue").await
+    }
+
+    /// `PUT /api/audiobooks/books/{id}/progress`.
+    pub async fn audiobook_progress(
+        &self,
+        id: &str,
+        progress: &AudiobookProgress,
+    ) -> Result<(), ApiError> {
+        let path = format!("api/audiobooks/books/{}/progress", segment(id));
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::PUT, &path)?.json(progress))
+            .await?;
+        Ok(())
+    }
+
+    /// `POST /api/audiobooks/books/{id}/bookmarks`.
+    pub async fn add_bookmark(
+        &self,
+        book_id: &str,
+        position_seconds: f64,
+        note: Option<&str>,
+    ) -> Result<Bookmark, ApiError> {
+        let path = format!("api/audiobooks/books/{}/bookmarks", segment(book_id));
+        let body =
+            serde_json::json!({ "position_seconds": position_seconds.max(0.0), "note": note });
+        self.send(self.authed(Method::POST, &path)?.json(&body))
+            .await
+    }
+
+    /// `DELETE /api/audiobooks/bookmarks/{id}`.
+    pub async fn delete_bookmark(&self, id: &str) -> Result<(), ApiError> {
+        let path = format!("api/audiobooks/bookmarks/{}", segment(id));
+        let _: Option<serde_json::Value> = self.send(self.authed(Method::DELETE, &path)?).await?;
+        Ok(())
+    }
+
+    /// `GET /api/ebooks/{library}/books`.
+    pub async fn ebooks(
+        &self,
+        library_id: &str,
+        query: &BooksQuery,
+    ) -> Result<Vec<Ebook>, ApiError> {
+        let params = books_params(query);
+        self.get_json(&format!(
+            "api/ebooks/{}/books?{params}",
+            segment(library_id)
+        ))
+        .await
+    }
+
+    /// `GET /api/ebooks/books/{id}`.
+    pub async fn ebook(&self, id: &str) -> Result<EbookDetail, ApiError> {
+        self.get_json(&format!("api/ebooks/books/{}", segment(id)))
+            .await
+    }
+
+    /// `GET /api/ebooks/continue`: books the viewer is reading.
+    pub async fn ebooks_continue(&self) -> Result<Vec<Ebook>, ApiError> {
+        self.get_json("api/ebooks/continue").await
+    }
+
+    /// `PUT /api/ebooks/books/{id}/progress`.
+    pub async fn ebook_progress(&self, id: &str, progress: &EbookProgress) -> Result<(), ApiError> {
+        let path = format!("api/ebooks/books/{}/progress", segment(id));
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::PUT, &path)?.json(progress))
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /api/ebooks/files/{id}/pages`: page count of a comic.
+    pub async fn comic_info(&self, file_id: &str) -> Result<ComicInfo, ApiError> {
+        self.get_json(&format!("api/ebooks/files/{}/pages", segment(file_id)))
+            .await
+    }
+
+    /// Downloads a file by its server-relative path (a book's content), with
+    /// the session in the header. Refuses bodies over `max_bytes`.
+    pub async fn file_bytes(&self, path: &str, max_bytes: u64) -> Result<Vec<u8>, ApiError> {
+        let response = self
+            .authed(Method::GET, path.trim_start_matches('/'))?
+            .send()
+            .await
+            .map_err(|e| self.map_error(&e))?;
+        let status = response.status();
+        if response.content_length().is_some_and(|l| l > max_bytes) {
+            return Err(ApiError::Decode("file_too_large".to_owned()));
+        }
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let body = response.bytes().await.map_err(|e| self.map_error(&e))?;
+        if !status.is_success() {
+            return Err(ApiError::from_response(
+                status.as_u16(),
+                retry_after.as_deref(),
+                &body,
+            ));
+        }
+        if body.len() as u64 > max_bytes {
+            return Err(ApiError::Decode("file_too_large".to_owned()));
+        }
+        Ok(body.to_vec())
+    }
+
     /// The `Authorization` header value of this session, for the stream
     /// proxy. A credential: do not log it.
     pub(crate) fn session_header(&self) -> Result<HeaderValue, ApiError> {
@@ -745,6 +881,20 @@ fn music_params(query: &MusicQuery) -> String {
     }
     if query.liked {
         pairs.push(("liked", "true"));
+    }
+    form(&pairs)
+}
+
+fn books_params(query: &BooksQuery) -> String {
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if let Some(q) = text(&query.q) {
+        pairs.push(("q", q));
+    }
+    if let Some(filter) = text(&query.filter) {
+        pairs.push(("filter", filter));
+    }
+    if let Some(sort) = text(&query.sort) {
+        pairs.push(("sort", sort));
     }
     form(&pairs)
 }

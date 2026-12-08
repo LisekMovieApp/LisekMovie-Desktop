@@ -8,6 +8,7 @@
 //! Public API stability matters: other repositories build against it.
 
 pub mod address;
+pub mod books;
 pub mod browse;
 pub mod client;
 pub mod client_info;
@@ -15,6 +16,7 @@ pub mod error;
 pub mod models;
 pub mod music;
 pub mod playback;
+pub mod reader;
 pub mod secrets;
 pub mod server;
 pub mod stream_proxy;
@@ -22,6 +24,11 @@ pub mod tls;
 pub mod updates;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};
+pub use books::{
+    Audiobook, AudiobookDetail, AudiobookFile, AudiobookProgress, BookChapter, Bookmark,
+    BooksQuery, ComicInfo, Ebook, EbookAnnotation, EbookDetail, EbookFile, EbookPosition,
+    EbookProgress, ReaderKind,
+};
 pub use browse::{
     Chapter, Collection, Credit, Episode, FilmographyEntry, FlagsUpdate, HomeFeed, ImageResponse,
     ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
