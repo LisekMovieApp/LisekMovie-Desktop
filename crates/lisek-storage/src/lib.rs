@@ -9,7 +9,7 @@ pub mod settings;
 pub use installation::Installation;
 pub use secrets::{KeyringStore, MemoryStore};
 pub use servers::{Account, ServerRecord, ServerStore};
-pub use settings::{Quality, RendererChoice, Settings, SubtitleMode};
+pub use settings::{Quality, READER_FONT_RANGE, RendererChoice, Settings, SubtitleMode};
 
 use std::path::{Path, PathBuf};
 

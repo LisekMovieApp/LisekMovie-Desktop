@@ -87,7 +87,12 @@ pub struct Settings {
     pub renderer: RendererChoice,
     /// Look for a new version at start.
     pub check_updates: bool,
+    /// Text size of the e-book reader, in points.
+    pub reader_font_size: f32,
 }
+
+/// Smallest and largest text size of the e-book reader.
+pub const READER_FONT_RANGE: std::ops::RangeInclusive<f32> = 12.0..=36.0;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -101,6 +106,7 @@ impl Default for Settings {
             volume: 100.0,
             renderer: RendererChoice::Auto,
             check_updates: true,
+            reader_font_size: 19.0,
         }
     }
 }
