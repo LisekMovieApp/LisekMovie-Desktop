@@ -201,7 +201,10 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends ca-certificates curl git jq file \
-            build-essential pkg-config xz-utils binutils dpkg-dev libfuse2
+            build-essential pkg-config xz-utils binutils dpkg-dev libfuse2 \
+            libasound2 libpulse0 libfontconfig1
+          # ^ the system libraries libmpv links (the .deb's Depends), so the
+          #   --check-player step below can load the bundled libmpv.
           # gh for the mirror download (falls back to curl if missing).
           apt-get install -y -qq gh 2>/dev/null || true
       - uses: actions/checkout@v4
