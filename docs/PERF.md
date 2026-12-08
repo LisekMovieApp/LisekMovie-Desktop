@@ -114,3 +114,11 @@ real GPU and on weak hardware before 1.0.
 Observation on llvmpipe only: with the GPU renderer, screenshots of a playing video
 sometimes catch a black frame; with `--renderer software` they never do. To check
 on real GPUs (live checks in the M6 report).
+
+## Books (M7)
+
+The reader shows one chapter at a time in a scrollable column of text blocks, so long
+books cost only the open chapter's layout. EPUB images are size-limited when the file
+is unpacked. The audiobook player is the same audio-only libmpv instance as music
+(the two stop each other). The player bars use `style::container_card` (no shadow):
+with tiny-skia a shadowed bar faded its text during partial redraws.

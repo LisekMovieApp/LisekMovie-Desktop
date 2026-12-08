@@ -5,8 +5,8 @@ self-hosted media server, for Linux, Windows and macOS. Written in Rust with
 [Iced](https://iced.rs); video through libmpv. Add your servers, pick one, sign in,
 watch and listen.
 
-> **Status:** 0.1.0: films, series and music of a LisekMovie server, with a libmpv
-> player. Audiobooks and e-books come in a later version.
+> **Status:** 0.2.0: films, series, music, audiobooks and e-books of a LisekMovie
+> server, with a libmpv player, a built-in reader and system media keys.
 
 ## Download and run
 
