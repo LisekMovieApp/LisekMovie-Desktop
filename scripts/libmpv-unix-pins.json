@@ -60,5 +60,10 @@
       "license": "LGPL-2.1-or-later (built with -Dgpl=false)"
     }
   ],
-  "outputs": {}
+  "outputs": {
+    "linux-aarch64": "6c103212f1403906cf60bb4337c2390a81b17b16769ede43b8fa118c903a064b",
+    "linux-x86_64": "0a0e047861fa27aacf83075e66e1d65b7d391dcd08a8646df95a1d2c85b5e67f",
+    "macos-aarch64": "421f8a49780075ef438dd42ad3887e55c180d083d7c6d41511f81cf69033b32a",
+    "macos-x86_64": "692854475e7c6b19ae93736c4954bf681040c15a2cf897f40d31b317fc8bf960"
+  }
 }
