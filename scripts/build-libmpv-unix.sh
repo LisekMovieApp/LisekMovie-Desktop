@@ -24,7 +24,12 @@ prefix="$work/prefix"
 jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/lib64/pkgconfig"
-export PKG_CONFIG_LIBDIR="${PKG_CONFIG_LIBDIR:-}"
+# macOS: only our own prefix (no Homebrew libraries end up linked). Linux keeps
+# the system search path: ALSA, PulseAudio and fontconfig come from the system.
+# (An empty PKG_CONFIG_LIBDIR turns the system path off.)
+if [ "$os" = Darwin ]; then
+  export PKG_CONFIG_LIBDIR="${PKG_CONFIG_LIBDIR:-}"
+fi
 export CFLAGS="-O2 -fPIC ${CFLAGS:-}"
 export CXXFLAGS="-O2 -fPIC ${CXXFLAGS:-}"
 if [ "$os" = Darwin ]; then
@@ -141,7 +146,7 @@ common=(-Dlibmpv=true -Dcplayer=false -Dgpl=false -Dlua=disabled -Djavascript=di
   -Dx11=disabled -Dwayland=disabled -Ddrm=disabled -Dvulkan=disabled -Dshaderc=disabled
   -Dspirv-cross=disabled -Dgl=enabled -Dplain-gl=enabled)
 if [ "$os" = Darwin ]; then
-  platform=(-Dcoreaudio=enabled -Daudiounit=enabled -Dcocoa=disabled -Dmacos-cocoa-cb=disabled
+  platform=(-Dcoreaudio=enabled -Daudiounit=disabled -Dcocoa=disabled -Dmacos-cocoa-cb=disabled
     -Dswift-build=disabled -Dmacos-media-player=disabled -Dvideotoolbox-gl=disabled)
 else
   platform=(-Dalsa=enabled -Dpulse=enabled -Dpipewire=disabled -Djack=disabled
