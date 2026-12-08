@@ -2564,7 +2564,10 @@ name = "lisek-player"
 version = "0.1.0-m4"
 dependencies = [
  "libloading 0.9.1",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
