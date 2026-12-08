@@ -58,6 +58,55 @@ EPISODES = [
 ITEMS = {i["id"]: i for i in [FILM, SERIES, *EPISODES]}
 SESSIONS = {}
 RESUME = {}
+FLAGS = {"film-1": {"watched": False, "favorite": True}}  # item id -> flags
+PERSON = {
+    "id": "p-1", "name": "Anna Testowa", "tmdb_url": "https://www.themoviedb.org/",
+    "biography": "Aktorka testowa. Gra we wszystkim, co pokazuje mock.",
+    "birth_date": "1990-04-01", "birth_place": "Kraków", "age": 36,
+    "filmography": [{"item": FILM, "roles": ["Actor"], "character": "Lisica"},
+                    {"item": SERIES, "roles": ["Actor"], "character": "Narratorka"}],
+}
+CHAPTERS = [{"index": i, "start_seconds": i * 15.0, "title": t, "image_url": "/img/backdrop.jpg"}
+            for i, t in enumerate(["Początek", "Las", "Pościg", "Finał"])]
+
+# -- music ------------------------------------------------------------------
+ARTIST = {"id": "ar-1", "name": "Lisie Echo", "album_count": 2, "track_count": 4, "cover_album_id": "al-1"}
+ALBUMS = [
+    {"id": "al-1", "library_id": "lib-music", "title": "Nocny las", "artist": "Lisie Echo", "artist_id": "ar-1",
+     "year": 2025, "genre": "Ambient", "track_count": 2, "duration_seconds": 12.0, "has_cover": True},
+    {"id": "al-2", "library_id": "lib-music", "title": "Świt", "artist": "Lisie Echo", "artist_id": "ar-1",
+     "year": 2026, "genre": "Ambient", "track_count": 2, "duration_seconds": 12.0, "has_cover": True},
+]
+TRACKS = []
+for n, (album, title, native) in enumerate([
+        (ALBUMS[0], "Szum drzew", True), (ALBUMS[0], "Sowa", False),
+        (ALBUMS[1], "Rosa", True), (ALBUMS[1], "Pierwsze światło", True)]):
+    TRACKS.append({"id": f"tr-{n + 1}", "library_id": "lib-music", "title": title, "artist": "Lisie Echo",
+                   "artist_id": "ar-1", "album": album["title"], "album_id": album["id"], "album_artist": "Lisie Echo",
+                   "track_number": n % 2 + 1, "disc_number": 1, "year": album["year"], "duration_seconds": 6.0,
+                   "codec": "pcm", "has_cover": True, "has_lyrics": n == 0, "liked": n == 2, "native": native})
+TRACK_BY_ID = {t["id"]: t for t in TRACKS}
+PLAYLISTS = [{"id": "pl-1", "name": "Do pracy", "track_count": 3, "duration_seconds": 18.0,
+              "updated_at": "2026-12-01T10:00:00Z", "tracks": ["tr-1", "tr-3", "tr-4"]}]
+LYRICS = "[00:00.00]Szumi las nad rzeką\n[00:02.00]lisek idzie spać\n[00:04.00]gwiazdy nad polaną"
+
+
+def tone(freq, seconds=6, rate=22050):
+    """A short sine WAV, so the music player has something to play."""
+    import math
+    import struct
+    frames = b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * freq * i / rate)))
+                      for i in range(int(seconds * rate)))
+    header = b"RIFF" + struct.pack("<I", 36 + len(frames)) + b"WAVEfmt " + struct.pack(
+        "<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(frames))
+    return header + frames
+
+
+WAVS = {}
+
+
+def flags(item_id):
+    return FLAGS.setdefault(item_id, {"watched": False, "favorite": False})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -114,21 +163,35 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/home":
             return self.send_json({"hero": FILM, "top10": [FILM, SERIES], "recently_added": [FILM, SERIES], "recommended": [], "popular": []})
         if path == "/api/me/list":
+            ids = [k for k, v in RESUME.items() if v > 0] + [k for k, f in FLAGS.items() if f["favorite"] and RESUME.get(k, 0) <= 0]
             return self.send_json([
-                {"id": k, "title": ITEMS[k]["title"], "item_type": ITEMS[k]["item_type"], "position_seconds": v, "duration_seconds": 60.0, "watched": False, "favorite": False}
-                for k, v in RESUME.items() if v > 0
+                {"id": k, "title": ITEMS[k]["title"], "item_type": ITEMS[k]["item_type"], "position_seconds": RESUME.get(k, 0),
+                 "duration_seconds": 60.0, "watched": flags(k)["watched"], "favorite": flags(k)["favorite"]}
+                for k in ids
             ])
         if path == "/api/libraries":
-            return self.send_json([{"id": "lib-1", "name": "Filmy", "library_type": "movies"}])
+            return self.send_json([{"id": "lib-1", "name": "Filmy", "library_type": "movies"},
+                                   {"id": "lib-music", "name": "Muzyka", "library_type": "music"}])
+        if path == "/api/people/p-1":
+            return self.send_json(PERSON)
+        if path == "/api/people/p-1/image":
+            return self.file(os.path.join(self.images, "poster.jpg"), "image/jpeg")
+        if self.music_get(path, query):
+            return
         m = re.fullmatch(r"/api/media/([^/]+)(/[a-z-]+)?", path)
         if m and m.group(1) in ITEMS:
             item, sub = ITEMS[m.group(1)], m.group(2)
             if sub is None:
                 return self.send_json(item)
             if sub == "/details":
-                return self.send_json({"genres": ["Test"], "runtime_minutes": 1, "directors": [], "writers": [], "studios": []})
+                return self.send_json({"genres": ["Test"], "runtime_minutes": 1, "directors": [{"name": "Anna Testowa", "person_id": "p-1"}], "writers": [], "studios": [],
+                                       "chapters": CHAPTERS if item is FILM else [], "chapters_generated": False})
             if sub == "/people":
-                return self.send_json({"items": []})
+                return self.send_json({"items": [{"person_id": "p-1", "name": "Anna Testowa", "role": "actor", "character": "Lisica"}]})
+            if sub == "/state":
+                return self.send_json(flags(item["id"]))
+            if sub in ("/poster", "/backdrop", "/thumb"):
+                return self.file(os.path.join(self.images, "poster.jpg" if sub == "/poster" else "backdrop.jpg"), "image/jpeg")
             if sub == "/collection":
                 return self.send_json(None)
             if sub == "/season-cards":
@@ -174,6 +237,9 @@ class Handler(BaseHTTPRequestHandler):
                 "audio_tracks": [{"index": 1, "is_default": True, "language": "pol", "title": "Lektor"}, {"index": 2, "is_default": False, "language": "eng"}],
                 "subtitle_tracks": [{"id": "s3", "kind": "text", "forced": False, "is_default": False, "external": False, "language": "pol"}],
             })
+        if path == "/api/activity/heartbeat":
+            sys.stderr.write("mock: music " + json.dumps(self.body()) + "\n")
+            return self.no_content()
         if path == "/api/telemetry/playback-progress":
             body = self.body()
             sys.stderr.write("mock: progress " + json.dumps(body) + "\n")
@@ -188,6 +254,102 @@ class Handler(BaseHTTPRequestHandler):
                 SESSIONS.pop(body["session_id"], None)
             return self.send_json({"resume_position_seconds": RESUME[item], "watched": body.get("event") == "ended", "next_report_seconds": 10})
         return self.error(404, "not_found")
+
+    def do_PUT(self):
+        path = self.path.partition("?")[0]
+        if not self.authed():
+            return
+        m = re.fullmatch(r"/api/media/([^/]+)/state", path)
+        if m and m.group(1) in ITEMS:
+            body = self.body()
+            sys.stderr.write("mock: state " + m.group(1) + " " + json.dumps(body) + "\n")
+            current = flags(m.group(1))
+            for key in ("watched", "favorite"):
+                if body.get(key) is not None:
+                    current[key] = body[key]
+            return self.no_content()
+        m = re.fullmatch(r"/api/media/series-1/seasons/(\d+)/state", path)
+        if m:
+            body = self.body()
+            sys.stderr.write("mock: season state " + json.dumps(body) + "\n")
+            for e in EPISODES:
+                flags(e["id"])["watched"] = bool(body.get("watched"))
+            return self.no_content()
+        m = re.fullmatch(r"/api/music/tracks/([^/]+)/like", path)
+        if m and m.group(1) in TRACK_BY_ID:
+            TRACK_BY_ID[m.group(1)]["liked"] = bool(self.body().get("liked"))
+            return self.no_content()
+        return self.error(404, "not_found")
+
+    def no_content(self):
+        self.send_response(204)
+        self.end_headers()
+
+    def music_get(self, path, query):
+        """Music routes; returns True when it answered."""
+        m = re.fullmatch(r"/api/music/lib-music/(albums|artists|tracks|genres)", path)
+        if m:
+            q = dict(p.split("=", 1) for p in query.split("&") if "=" in p).get("q", "").lower()
+            match = lambda text: q in text.lower()
+            kind = m.group(1)
+            if kind == "albums":
+                self.send_json([a for a in ALBUMS if match(a["title"] + a["artist"])])
+            elif kind == "artists":
+                self.send_json([a for a in [ARTIST] if match(a["name"])])
+            elif kind == "tracks":
+                self.send_json([t for t in TRACKS if match(t["title"] + t["artist"])])
+            else:
+                self.send_json([{"name": "Ambient", "album_count": 2, "track_count": 4}])
+            return True
+        m = re.fullmatch(r"/api/music/albums/([^/]+)(/cover)?", path)
+        if m:
+            album = next((a for a in ALBUMS if a["id"] == m.group(1)), None)
+            if album is None:
+                self.error(404, "not_found")
+            elif m.group(2):
+                self.file(os.path.join(self.images, "poster.jpg"), "image/jpeg")
+            else:
+                self.send_json({"album": album, "tracks": [t for t in TRACKS if t["album_id"] == album["id"]]})
+            return True
+        if path == "/api/music/artists/ar-1":
+            self.send_json({**ARTIST, "library_id": "lib-music", "albums": ALBUMS, "appears_on": [], "top_tracks": TRACKS[:3]})
+            return True
+        if path == "/api/music/liked":
+            self.send_json([t for t in TRACKS if t["liked"]])
+            return True
+        if path == "/api/music/playlists":
+            self.send_json([{k: v for k, v in p.items() if k != "tracks"} for p in PLAYLISTS])
+            return True
+        m = re.fullmatch(r"/api/music/playlists/([^/]+)", path)
+        if m:
+            p = next((p for p in PLAYLISTS if p["id"] == m.group(1)), None)
+            if p is None:
+                self.error(404, "not_found")
+            else:
+                self.send_json({"id": p["id"], "name": p["name"], "tracks": [TRACK_BY_ID[t] for t in p["tracks"]]})
+            return True
+        m = re.fullmatch(r"/api/music/tracks/([^/]+)/(stream|lyrics)", path)
+        if m and m.group(1) in TRACK_BY_ID:
+            track = TRACK_BY_ID[m.group(1)]
+            if m.group(2) == "lyrics":
+                if track["has_lyrics"]:
+                    self.send_json({"kind": "lrc", "text": LYRICS})
+                else:
+                    self.error(404, "no_lyrics")
+                return True
+            sys.stderr.write(f"mock: music stream {track['id']} ?{query}\n")
+            index = int(track["id"].split("-")[1])
+            data = WAVS.setdefault(track["id"], tone(220 * (1 + index / 4)))
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return True
+        return False
 
     def do_DELETE(self):
         if not self.authed():

@@ -264,6 +264,9 @@ pub struct ItemDetails {
     pub subtitle_tracks: Vec<SubtitleOption>,
     pub default_audio_index: Option<i64>,
     pub video: Option<VideoSummary>,
+    pub chapters: Vec<Chapter>,
+    /// `true`: the file has no chapters and `chapters` are evenly spaced scenes.
+    pub chapters_generated: bool,
 }
 
 /// One credit of `GET /api/media/{id}/people`.

@@ -4,9 +4,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod audio;
 mod browse;
 mod i18n;
 mod images;
+mod music;
 mod services;
 mod settings;
 mod watch;

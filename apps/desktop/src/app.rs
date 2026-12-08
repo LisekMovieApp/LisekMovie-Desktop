@@ -150,6 +150,7 @@ pub enum Message {
     LoggedOut(String, Box<Result<(), ApiError>>),
     Browse(browse::Message),
     Watch(crate::watch::Message),
+    Audio(crate::audio::Message),
     Key(keyboard::Event),
     Resized(Size),
     /// The user closed the window.
@@ -189,6 +190,8 @@ pub struct App {
     settings: lisek_storage::Settings,
     /// A setting changed that applies at the next start.
     restart_needed: bool,
+    /// The music player, kept while browsing.
+    audio: Option<Box<crate::audio::AudioPlayer>>,
 }
 
 /// Where the update check stands.
@@ -236,6 +239,7 @@ impl App {
             stashed: None,
             settings,
             restart_needed: false,
+            audio: None,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -272,6 +276,9 @@ impl App {
         ];
         if let Screen::Watch(watch) = &self.screen {
             subs.push(watch.subscription().map(Message::Watch));
+        }
+        if let Some(audio) = &self.audio {
+            subs.push(audio.subscription().map(Message::Audio));
         }
         Subscription::batch(subs)
     }
@@ -448,6 +455,7 @@ impl App {
                 return self.on_watch(crate::watch::Message::Key(event));
             }
             Message::Watch(message) => return self.on_watch(message),
+            Message::Audio(message) => return self.on_audio(message),
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Tab) if modifiers.shift() => return operation::focus_previous(),
                 Key::Named(Named::Tab) => return operation::focus_next(),
@@ -456,6 +464,8 @@ impl App {
                         return self.on_browse(browse::Message::Back);
                     }
                     Screen::Browse(_) => {}
+                    // Back to browsing (and the music bar), not to the list.
+                    Screen::About => return self.update(Message::CloseAbout),
                     _ => self.screen = Screen::Servers,
                 },
                 Key::Character(c)
@@ -705,9 +715,30 @@ impl App {
             browse::Message::SwitchServer => {
                 self.notice = None;
                 self.screen = Screen::Servers;
-                Task::none()
+                self.stop_audio()
             }
-            browse::Message::Logout => self.logout(),
+            browse::Message::Logout => {
+                let stop = self.stop_audio();
+                Task::batch([stop, self.logout()])
+            }
+            browse::Message::Music(crate::music::Message::Play(tracks, index)) => {
+                let client = browser.client();
+                let start = self.ensure_audio(client);
+                let task = match &mut self.audio {
+                    Some(audio) => audio.play(tracks, index).map(Message::Audio),
+                    None => Task::none(),
+                };
+                Task::batch([start, task, self.audio_images()])
+            }
+            browse::Message::Music(crate::music::Message::Enqueue(tracks)) => {
+                let client = browser.client();
+                let start = self.ensure_audio(client);
+                let task = match &mut self.audio {
+                    Some(audio) => audio.enqueue(tracks).map(Message::Audio),
+                    None => Task::none(),
+                };
+                Task::batch([start, task, self.audio_images()])
+            }
             browse::Message::About => Task::done(Message::OpenAbout),
             browse::Message::Play(request) => {
                 let client = browser.client();
@@ -733,11 +764,65 @@ impl App {
         }
     }
 
+    /// Starts the music player for `client`'s server unless it runs.
+    /// Returns the start task (the stream proxy).
+    fn ensure_audio(&mut self, client: lisek_core::ApiClient) -> Task<Message> {
+        if self.audio.as_ref().is_some_and(|a| a.serves(&client)) {
+            return Task::none();
+        }
+        let old = self.stop_audio();
+        let (audio, task) = crate::audio::AudioPlayer::new(self.lang, client, self.settings.volume);
+        self.audio = Some(Box::new(audio));
+        Task::batch([old, task.map(Message::Audio)])
+    }
+
+    /// Covers for the music bar, fetched through the open browser.
+    fn audio_images(&mut self) -> Task<Message> {
+        let paths = self.audio.as_ref().map(|a| a.images()).unwrap_or_default();
+        let browser = match &mut self.screen {
+            Screen::Browse(browser) => Some(browser),
+            _ => self.stashed.as_mut(),
+        };
+        match browser {
+            Some(browser) if !paths.is_empty() => {
+                browser.request_images(paths).map(Message::Browse)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn stop_audio(&mut self) -> Task<Message> {
+        match self.audio.take() {
+            Some(mut audio) => audio.shutdown().map(Message::Audio),
+            None => Task::none(),
+        }
+    }
+
+    fn on_audio(&mut self, message: crate::audio::Message) -> Task<Message> {
+        if matches!(message, crate::audio::Message::Close) {
+            return self.stop_audio();
+        }
+        let Some(audio) = &mut self.audio else {
+            return Task::none();
+        };
+        let before = audio.current().map(|t| t.id.clone());
+        let task = audio.update(message).map(Message::Audio);
+        if audio.current().map(|t| t.id.clone()) != before {
+            return Task::batch([task, self.audio_images()]);
+        }
+        task
+    }
+
     fn start_watch(
         &mut self,
         client: lisek_core::ApiClient,
         request: crate::watch::PlayRequest,
     ) -> Task<Message> {
+        // Music pauses while a video plays.
+        let pause = match &mut self.audio {
+            Some(audio) => audio.pause().map(Message::Audio),
+            None => Task::none(),
+        };
         let (watch, task) = crate::watch::Watch::open(
             self.lang,
             client,
@@ -746,7 +831,7 @@ impl App {
             &self.settings,
         );
         self.screen = Screen::Watch(Box::new(watch));
-        task.map(Message::Watch)
+        Task::batch([pause, task.map(Message::Watch)])
     }
 
     /// Leaves the player: ends the server session and goes back to browsing.
@@ -1049,10 +1134,14 @@ impl App {
             Screen::Login(form) => self.login_view(form),
             Screen::ChangePassword(form) => self.password_view(form),
             Screen::Browse(browser) => {
-                return widget::page(column![
+                let mut page = column![
                     browser.nav().map(Message::Browse),
                     browser.view().map(Message::Browse),
-                ]);
+                ];
+                if let Some(audio) = &self.audio {
+                    page = page.push(audio.view(browser.image_cache()).map(Message::Audio));
+                }
+                return widget::page(page);
             }
             Screen::Watch(watch) => return watch.view().map(Message::Watch),
             Screen::About => self.about_view(),

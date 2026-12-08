@@ -14,9 +14,9 @@ use iced::widget::{
 use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
 
 use lisek_core::{
-    ApiClient, ApiError, Collection, Credit, Episode, ErrorKind, HomeFeed, ItemDetails, Library,
-    LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, LibrarySort, Me, MediaItem,
-    SearchResults, SeasonCard, SeasonPage, WatchState,
+    ApiClient, ApiError, Chapter, Collection, Credit, Episode, ErrorKind, FlagsUpdate, HomeFeed,
+    ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
+    LibrarySort, Me, MediaItem, Person, SearchResults, SeasonCard, SeasonPage, WatchState,
 };
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, brand, style, widget};
@@ -83,6 +83,8 @@ struct ItemState {
     collection: Option<Collection>,
     seasons: Vec<SeasonCard>,
     season: Option<(i32, Load<SeasonPage>)>,
+    /// Watched/favourite; `None` until loaded (buttons hidden).
+    flags: Option<ItemFlags>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +102,9 @@ enum Page {
     Item(Box<ItemState>),
     Collection(String, Load<Collection>),
     Search(SearchState),
+    MyList(Load<Vec<WatchState>>),
+    Person(String, Load<Person>),
+    Music(Box<crate::music::MusicPage>),
 }
 
 /// Messages of the browsing screens.
@@ -118,7 +123,19 @@ pub enum Message {
     OpenItem(String),
     OpenCollection(String),
     OpenSearch,
+    OpenMyList,
+    OpenPerson(String),
     Retry,
+    // Item flags.
+    ToggleWatched,
+    ToggleFavorite,
+    SeasonWatched(i32),
+    FlagsSaved(String, Box<Result<(), ApiError>>),
+    SeasonSaved(String, i32, Box<Result<(), ApiError>>),
+    MyListLoaded(Box<Result<Vec<WatchState>, ApiError>>),
+    PersonLoaded(String, Box<Result<Person, ApiError>>),
+    // Music pages (the player itself is the app's).
+    Music(crate::music::Message),
     // Results.
     HomeLoaded(Box<Result<HomeData, ApiError>>),
     LibrariesLoaded(Box<Result<Vec<Library>, ApiError>>),
@@ -150,6 +167,7 @@ pub struct ItemExtras {
     people: Vec<Credit>,
     collection: Option<Collection>,
     seasons: Vec<SeasonCard>,
+    flags: Option<ItemFlags>,
 }
 
 /// Browsing state of one signed-in server.
@@ -170,6 +188,16 @@ pub struct Browser {
 }
 
 impl Browser {
+    /// Fetches images for something outside the pages (the music bar).
+    pub fn request_images(&mut self, paths: Vec<(String, Shape)>) -> Task<Message> {
+        self.images(paths)
+    }
+
+    /// The image cache of this server.
+    pub fn image_cache(&self) -> &Images {
+        &self.images
+    }
+
     /// The signed-in API client of this server.
     pub fn client(&self) -> ApiClient {
         self.client.clone()
@@ -310,11 +338,16 @@ impl Browser {
                     async move {
                         let (details, people) =
                             futures_join(client.item_details(&id), client.item_people(&id)).await;
+                        let flags = client.item_state(&id).await;
+                        if let Err(error) = &flags {
+                            tracing::debug!(?error, "item flags not loaded");
+                        }
                         ItemExtras {
                             details: details.ok(),
                             people: people.unwrap_or_default(),
                             collection: None,
                             seasons: Vec::new(),
+                            flags: flags.ok(),
                         }
                     }
                 },
@@ -412,6 +445,7 @@ impl Browser {
             collection: None,
             seasons: Vec::new(),
             season: None,
+            flags: None,
         }));
         Task::batch([self.go(page), task])
     }
@@ -420,6 +454,15 @@ impl Browser {
         let Some(library) = self.libraries.iter().find(|l| l.id == id).cloned() else {
             return Task::none();
         };
+        if library.library_type == "music" {
+            let (page, task) = crate::music::MusicPage::open(self.client.clone(), library);
+            let task = task.map(Message::Music);
+            if matches!(self.page, Page::Library(_) | Page::Music(_)) {
+                self.page = Page::Music(Box::new(page));
+                return Task::batch([to_top(), task]);
+            }
+            return Task::batch([self.go(Page::Music(Box::new(page))), task]);
+        }
         let query = LibraryQuery {
             page: 1,
             page_size: LIBRARY_PAGE_SIZE,
@@ -434,7 +477,7 @@ impl Browser {
             rows: Load::Loading,
         }));
         // Library tabs replace each other instead of stacking up.
-        if matches!(self.page, Page::Library(_)) {
+        if matches!(self.page, Page::Library(_) | Page::Music(_)) {
             self.page = page;
             return Task::batch([to_top(), task]);
         }
@@ -467,7 +510,67 @@ impl Browser {
                 state.seq += 1;
                 Task::done(Message::SearchFire(state.seq))
             }
+            Page::MyList(load) => {
+                *load = Load::Loading;
+                self.load_my_list()
+            }
+            Page::Person(id, load) => {
+                *load = Load::Loading;
+                let id = id.clone();
+                self.load_person(&id)
+            }
+            Page::Music(page) => page.reload().map(Message::Music),
         }
+    }
+
+    fn load_my_list(&self) -> Task<Message> {
+        let client = self.client.clone();
+        Task::perform(
+            async move {
+                let list = client.watch_list().await?;
+                Ok(list.into_iter().filter(|e| e.favorite).collect())
+            },
+            |r| Message::MyListLoaded(Box::new(r)),
+        )
+    }
+
+    fn load_person(&self, id: &str) -> Task<Message> {
+        let client = self.client.clone();
+        let id = id.to_owned();
+        Task::perform(
+            {
+                let id = id.clone();
+                async move { client.person(&id).await }
+            },
+            move |r| Message::PersonLoaded(id.clone(), Box::new(r)),
+        )
+    }
+
+    /// Changes a flag of the open item at once and saves it; a failed save
+    /// puts the old value back.
+    fn toggle_flag(&mut self, watched: bool) -> Task<Message> {
+        let Page::Item(state) = &mut self.page else {
+            return Task::none();
+        };
+        let Some(flags) = state.flags.as_mut() else {
+            return Task::none();
+        };
+        let update = if watched {
+            flags.watched = !flags.watched;
+            FlagsUpdate::watched(flags.watched)
+        } else {
+            flags.favorite = !flags.favorite;
+            FlagsUpdate::favorite(flags.favorite)
+        };
+        let client = self.client.clone();
+        let id = state.id.clone();
+        Task::perform(
+            {
+                let id = id.clone();
+                async move { client.set_item_state(&id, update).await }
+            },
+            move |r| Message::FlagsSaved(id.clone(), Box::new(r)),
+        )
     }
 
     // ---- update ------------------------------------------------------------
@@ -501,6 +604,133 @@ impl Browser {
             Message::OpenCollection(id) => {
                 let task = self.load_collection(&id);
                 Task::batch([self.go(Page::Collection(id, Load::Loading)), task])
+            }
+            Message::OpenMyList => {
+                if matches!(self.page, Page::MyList(_)) {
+                    return to_top();
+                }
+                let task = self.load_my_list();
+                Task::batch([self.go(Page::MyList(Load::Loading)), task])
+            }
+            Message::OpenPerson(id) => {
+                if id.is_empty() {
+                    return Task::none();
+                }
+                let task = self.load_person(&id);
+                Task::batch([self.go(Page::Person(id, Load::Loading)), task])
+            }
+            Message::ToggleWatched => self.toggle_flag(true),
+            Message::ToggleFavorite => self.toggle_flag(false),
+            Message::FlagsSaved(id, result) => match *result {
+                Ok(()) => Task::none(),
+                Err(e) => {
+                    // Reload the real state of the item.
+                    if let Page::Item(state) = &mut self.page
+                        && state.id == id
+                    {
+                        state.flags = None;
+                        let client = self.client.clone();
+                        let reload = Task::perform(
+                            {
+                                let id = id.clone();
+                                async move {
+                                    ItemExtras {
+                                        flags: client.item_state(&id).await.ok(),
+                                        ..Default::default()
+                                    }
+                                }
+                            },
+                            move |extras| Message::DetailsLoaded(id.clone(), Box::new(extras)),
+                        );
+                        self.notice = Some(error_text(self.lang, &e));
+                        return Task::batch([reload, self.failed(e)]);
+                    }
+                    self.failed(e)
+                }
+            },
+            Message::SeasonWatched(season) => {
+                let Page::Item(state) = &self.page else {
+                    return Task::none();
+                };
+                let client = self.client.clone();
+                let id = state.id.clone();
+                Task::perform(
+                    {
+                        let id = id.clone();
+                        async move {
+                            client
+                                .set_season_state(&id, season, FlagsUpdate::watched(true))
+                                .await
+                        }
+                    },
+                    move |r| Message::SeasonSaved(id.clone(), season, Box::new(r)),
+                )
+            }
+            Message::SeasonSaved(id, season, result) => match *result {
+                Ok(()) => {
+                    let Page::Item(state) = &mut self.page else {
+                        return Task::none();
+                    };
+                    if state.id != id || state.season.as_ref().map(|s| s.0) != Some(season) {
+                        return Task::none();
+                    }
+                    self.load_season(&id, season)
+                }
+                Err(e) => {
+                    self.notice = Some(error_text(self.lang, &e));
+                    self.failed(e)
+                }
+            },
+            Message::MyListLoaded(result) => {
+                let Page::MyList(load) = &mut self.page else {
+                    return Task::none();
+                };
+                match *result {
+                    Ok(list) => {
+                        let paths = list
+                            .iter()
+                            .map(|e| (format!("/api/media/{}/poster", e.id), Shape::Poster))
+                            .collect();
+                        *load = Load::Ready(list);
+                        self.images(paths)
+                    }
+                    Err(e) => {
+                        *load = Load::Failed(error_text(self.lang, &e));
+                        self.failed(e)
+                    }
+                }
+            }
+            Message::PersonLoaded(id, result) => {
+                let Page::Person(current, load) = &mut self.page else {
+                    return Task::none();
+                };
+                if *current != id {
+                    return Task::none();
+                }
+                match *result {
+                    Ok(person) => {
+                        let mut paths: Vec<(String, Shape)> = person
+                            .filmography
+                            .iter()
+                            .map(|f| (f.item.poster_url.clone(), Shape::Poster))
+                            .collect();
+                        paths.push((person_image(&person.id), Shape::Poster));
+                        *load = Load::Ready(person);
+                        self.images(paths)
+                    }
+                    Err(e) => {
+                        *load = Load::Failed(error_text(self.lang, &e));
+                        self.failed(e)
+                    }
+                }
+            }
+            Message::Music(message) => {
+                let Page::Music(page) = &mut self.page else {
+                    return Task::none();
+                };
+                let (task, images) = page.update(message);
+                let images = self.images(images);
+                Task::batch([task.map(Message::Music), images])
             }
             Message::OpenSearch => {
                 if matches!(self.page, Page::Search(_)) {
@@ -644,6 +874,9 @@ impl Browser {
                 }
                 if !extras.people.is_empty() {
                     state.people = extras.people;
+                }
+                if extras.flags.is_some() {
+                    state.flags = extras.flags;
                 }
                 let mut paths: Vec<(String, Shape)> = Vec::new();
                 let mut task = Task::none();
@@ -866,9 +1099,21 @@ impl Browser {
             matches!(self.page, Page::Home(_)),
             Message::Home,
         ));
-        for library in self.libraries.iter().filter(|l| l.is_video()) {
-            let active =
-                matches!(&self.page, Page::Library(state) if state.library.id == library.id);
+        tabs = tabs.push(nav_link(
+            self.t("nav.my_list"),
+            matches!(self.page, Page::MyList(_)),
+            Message::OpenMyList,
+        ));
+        for library in self
+            .libraries
+            .iter()
+            .filter(|l| l.is_video() || l.library_type == "music")
+        {
+            let active = match &self.page {
+                Page::Library(state) => state.library.id == library.id,
+                Page::Music(page) => page.library_id() == library.id,
+                _ => false,
+            };
             tabs = tabs.push(nav_link(
                 &library.name,
                 active,
@@ -917,6 +1162,11 @@ impl Browser {
             Page::Item(state) => self.item_view(state),
             Page::Collection(_, load) => self.collection_view(load),
             Page::Search(state) => self.search_view(state),
+            Page::MyList(load) => self.my_list_view(load),
+            Page::Person(_, load) => self.person_view(load),
+            Page::Music(page) => {
+                self.page_padded(page.view(self.lang, &self.images).map(Message::Music))
+            }
         };
         let mut page = column![];
         if let Some(notice) = &self.notice {
@@ -928,6 +1178,14 @@ impl Browser {
         scrollable(page.padding(Padding::ZERO.bottom(gap::S12)))
             .id(PAGE_SCROLL)
             .height(Length::Fill)
+            .into()
+    }
+
+    /// A page of its own (not under a hero): side and top padding.
+    fn page_padded<'a>(&self, inner: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        container(inner)
+            .padding(Padding::from([0.0, gap::S8]).top(gap::S6))
+            .width(Length::Fill)
             .into()
     }
 
@@ -1406,9 +1664,12 @@ impl Browser {
             Load::Ready(item) => item,
         };
         let mut page = Column::new().spacing(gap::S8);
-        page = page.push(self.item_header(item, state.details.as_ref()));
+        page = page.push(self.item_header(item, state.details.as_ref(), state.flags));
         if let Some(details) = &state.details {
             page = page.push(self.padded(self.details_block(details)));
+            if !details.chapters.is_empty() && !item.is_series() {
+                page = page.push(self.chapters_row(item, &details.chapters));
+            }
         }
         if !state.seasons.is_empty() {
             page = page.push(self.padded(self.seasons_block(state)));
@@ -1431,6 +1692,7 @@ impl Browser {
         &'a self,
         item: &'a MediaItem,
         details: Option<&'a ItemDetails>,
+        flags: Option<ItemFlags>,
     ) -> Element<'a, Message> {
         let backdrop = self.backdrop(&item.backdrop_url);
         let title: Element<'a, Message> = match self.images.get(&item.logo_url) {
@@ -1498,23 +1760,48 @@ impl Browser {
                     .max_width(680),
             );
         }
+        let mut actions = Row::new().spacing(gap::S3).align_y(Alignment::Center);
         if !item.is_series() && !item.is_collection() {
             let play = |from_start| {
                 Message::Play(crate::watch::PlayRequest {
                     item_id: item.id.clone(),
                     title: item.title.clone(),
                     from_start,
+                    start_at: None,
                 })
             };
-            info = info.push(
-                row![
-                    widget::primary_button(self.t("home.play")).on_press(play(false)),
-                    widget::secondary_button(self.t("player.start_over")).on_press(play(true)),
-                ]
-                .spacing(gap::S3)
-                .align_y(Alignment::Center),
-            );
+            actions = actions
+                .push(widget::primary_button(self.t("home.play")).on_press(play(false)))
+                .push(widget::secondary_button(self.t("player.start_over")).on_press(play(true)));
         }
+        if let Some(flags) = flags.filter(|_| !item.is_collection()) {
+            actions = actions
+                .push(flag_button(
+                    Icon::Check,
+                    self.t(if flags.watched {
+                        "item.watched"
+                    } else {
+                        "item.mark_watched"
+                    }),
+                    flags.watched,
+                    Message::ToggleWatched,
+                ))
+                .push(flag_button(
+                    if flags.favorite {
+                        Icon::HeartFilled
+                    } else {
+                        Icon::Heart
+                    },
+                    self.t(if flags.favorite {
+                        "item.favorite"
+                    } else {
+                        "item.add_favorite"
+                    }),
+                    flags.favorite,
+                    Message::ToggleFavorite,
+                ));
+        }
+        info = info.push(actions);
         let overlay = container(
             column![
                 self.back_button(),
@@ -1621,8 +1908,17 @@ impl Browser {
         .wrap()
         .vertical_spacing(gap::S2);
 
-        let mut block =
-            column![widget::section_title(self.t("detail.seasons_title")), tabs].spacing(gap::S4);
+        let mut heading = row![
+            container(widget::section_title(self.t("detail.seasons_title"))).width(Length::Fill)
+        ]
+        .align_y(Alignment::Center);
+        if let Some(season) = selected {
+            heading = heading.push(
+                widget::secondary_button(self.t("item.season_watched"))
+                    .on_press(Message::SeasonWatched(season)),
+            );
+        }
+        let mut block = column![heading, tabs].spacing(gap::S4);
         match state.season.as_ref().map(|s| &s.1) {
             Some(Load::Loading) => block = block.push(self.loading()),
             Some(Load::Failed(e)) => block = block.push(self.failure(e)),
@@ -1686,6 +1982,7 @@ impl Browser {
                 item_id: episode.id.clone(),
                 title: title.clone(),
                 from_start: false,
+                start_at: None,
             }));
         button(
             row![thumb, container(info).width(Length::Fill), play]
@@ -1706,7 +2003,7 @@ impl Browser {
                 .clone()
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| credit.role.clone());
-            container(
+            button(
                 column![
                     text(credit.name.as_str())
                         .size(font::SM)
@@ -1717,7 +2014,11 @@ impl Browser {
                 .width(Length::Fixed(150.0)),
             )
             .padding(gap::S2)
-            .style(style::container_surface)
+            .style(style::button_card)
+            .on_press_maybe(
+                (!credit.person_id.is_empty())
+                    .then(|| Message::OpenPerson(credit.person_id.clone())),
+            )
             .into()
         }))
         .spacing(gap::S2)
@@ -1726,6 +2027,165 @@ impl Browser {
         column![widget::section_title(self.t("people.cast_title")), names]
             .spacing(gap::S3)
             .into()
+    }
+
+    fn chapters_row<'a>(
+        &'a self,
+        item: &'a MediaItem,
+        chapters: &'a [Chapter],
+    ) -> Element<'a, Message> {
+        let cards = chapters.iter().map(|chapter| {
+            let name = chapter
+                .title
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", self.t("item.chapter"), chapter.index + 1));
+            let time =
+                crate::watch::format_time(Duration::from_secs_f64(chapter.start_seconds.max(0.0)));
+            button(
+                column![
+                    self.picture(&chapter.image_url, 200.0, 112.0, ContentFit::Cover),
+                    text(name).size(font::SM).wrapping(text::Wrapping::None),
+                    text(time).size(font::XS).color(color::TEXT_MUTED),
+                ]
+                .spacing(gap::S1)
+                .width(Length::Fixed(200.0))
+                .clip(true),
+            )
+            .padding(4)
+            .style(style::button_card)
+            .on_press(Message::Play(crate::watch::PlayRequest {
+                item_id: item.id.clone(),
+                title: item.title.clone(),
+                from_start: false,
+                start_at: Some(chapter.start_seconds),
+            }))
+            .into()
+        });
+        self.section(self.t("item.chapters").to_owned(), carousel(cards))
+    }
+
+    // -- my list and people
+
+    fn my_list_view<'a>(&'a self, load: &'a Load<Vec<WatchState>>) -> Element<'a, Message> {
+        let list = match load {
+            Load::Loading => return self.loading(),
+            Load::Failed(e) => return self.failure(e),
+            Load::Ready(list) => list,
+        };
+        let mut page = column![widget::page_title(self.t("my_list.title"))].spacing(gap::S6);
+        if list.is_empty() {
+            page = page.push(widget::muted(self.t("my_list.empty")));
+        } else {
+            let cards = Row::with_children(list.iter().map(|entry| {
+                let poster = format!("/api/media/{}/poster", entry.id);
+                let mut caption = column![
+                    text(entry.title.as_str())
+                        .size(font::SM)
+                        .color(color::TEXT_PRIMARY)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(2)
+                .width(Length::Fixed(POSTER_W))
+                .clip(true);
+                if entry.watched {
+                    caption = caption.push(
+                        text(self.t("browse.watched"))
+                            .size(font::XS)
+                            .color(color::TEXT_MUTED),
+                    );
+                }
+                button(
+                    column![
+                        self.picture(&poster, POSTER_W, POSTER_H, ContentFit::Cover),
+                        caption
+                    ]
+                    .spacing(gap::S1_5),
+                )
+                .padding(4)
+                .style(style::button_card)
+                .on_press(Message::OpenItem(entry.id.clone()))
+                .into()
+            }))
+            .spacing(gap::S3)
+            .wrap()
+            .vertical_spacing(gap::S4);
+            page = page.push(cards);
+        }
+        self.page_padded(page)
+    }
+
+    fn person_view<'a>(&'a self, load: &'a Load<Person>) -> Element<'a, Message> {
+        let person = match load {
+            Load::Loading => return self.loading(),
+            Load::Failed(e) => {
+                return column![self.padded(self.back_button()), self.failure(e)].into();
+            }
+            Load::Ready(p) => p,
+        };
+        let mut facts = Vec::new();
+        if let Some(born) = person.birth_date.as_deref() {
+            let mut line = format!("{} {born}", self.t("person.born"));
+            if let Some(place) = person.birth_place.as_deref().filter(|p| !p.is_empty()) {
+                line.push_str(&format!(", {place}"));
+            }
+            facts.push(line);
+        }
+        if let Some(died) = person.death_date.as_deref() {
+            facts.push(format!("{} {died}", self.t("person.died")));
+        }
+        if let Some(age) = person.age {
+            facts.push(format!("{} {age}", self.t("person.age")));
+        }
+        let mut info = column![
+            widget::page_title(person.name.as_str()),
+            text(facts.join(" · "))
+                .size(font::SM)
+                .color(color::TEXT_BODY),
+        ]
+        .spacing(gap::S3);
+        if let Some(bio) = person.biography.as_deref().filter(|b| !b.is_empty()) {
+            info = info.push(
+                container(text(bio).size(font::SM).color(color::TEXT_SECONDARY)).max_width(760),
+            );
+        }
+        let header = row![
+            self.picture(
+                &person_image(&person.id),
+                POSTER_W,
+                POSTER_H,
+                ContentFit::Cover
+            ),
+            info
+        ]
+        .spacing(gap::S6);
+        let films = Row::with_children(person.filmography.iter().map(|entry| {
+            let role = entry
+                .character
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .map(|c| format!("{} {c}", self.t("person.as")))
+                .unwrap_or_else(|| entry.roles.join(", "));
+            column![
+                self.poster_card(&entry.item),
+                text(role)
+                    .size(font::XS)
+                    .color(color::TEXT_MUTED)
+                    .width(Length::Fixed(POSTER_W)),
+            ]
+            .into()
+        }))
+        .spacing(gap::S3)
+        .wrap()
+        .vertical_spacing(gap::S4);
+        self.page_padded(
+            column![
+                self.back_button(),
+                header,
+                widget::section_title(self.t("person.filmography")),
+                films
+            ]
+            .spacing(gap::S6),
+        )
     }
 
     // -- collection
@@ -1846,7 +2306,7 @@ impl Browser {
         }
         if !results.people.is_empty() {
             let people = Row::with_children(results.people.iter().map(|p| {
-                container(
+                button(
                     column![
                         text(p.name.as_str()).size(font::SM),
                         text(p.character.clone().unwrap_or_else(|| p.role.clone()))
@@ -1857,7 +2317,10 @@ impl Browser {
                     .width(Length::Fixed(150.0)),
                 )
                 .padding(gap::S2)
-                .style(style::container_surface)
+                .style(style::button_card)
+                .on_press_maybe(
+                    (!p.person_id.is_empty()).then(|| Message::OpenPerson(p.person_id.clone())),
+                )
                 .into()
             }))
             .spacing(gap::S2)
@@ -1904,6 +2367,28 @@ fn carousel<'a>(cards: impl Iterator<Item = Element<'a, Message>>) -> Element<'a
         .spacing(gap::S2)
         .width(Length::Fill)
         .into()
+}
+
+/// `/api/people/{id}/image`.
+fn person_image(id: &str) -> String {
+    format!("/api/people/{id}/image")
+}
+
+/// A toggle on the detail page: icon and label, gold when on.
+fn flag_button<'a>(glyph: Icon, label: &str, on: bool, message: Message) -> Element<'a, Message> {
+    let tint = if on { color::GOLD } else { color::TEXT_STRONG };
+    button(
+        row![
+            widget::icon(glyph, 18.0, tint),
+            text(label.to_owned()).size(font::SM)
+        ]
+        .spacing(gap::S2)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([gap::S2, gap::S3]))
+    .style(style::button_secondary)
+    .on_press(message)
+    .into()
 }
 
 fn chip<'a>(label: &str, active: bool, message: Message) -> Element<'a, Message> {

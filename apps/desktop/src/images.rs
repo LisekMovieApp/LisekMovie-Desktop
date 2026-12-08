@@ -43,6 +43,8 @@ pub enum Shape {
     Backdrop,
     /// Transparent title logo: not cropped, only scaled down.
     Logo,
+    /// 1:1 album cover.
+    Square,
 }
 
 /// Width / height of a backdrop box.
@@ -56,6 +58,7 @@ impl Shape {
             Shape::Wide => (Some(16.0 / 9.0), 440, 248),
             Shape::Backdrop => (Some(BACKDROP_ASPECT), 1920, 800),
             Shape::Logo => (None, 720, 280),
+            Shape::Square => (Some(1.0), 360, 360),
         }
     }
 }

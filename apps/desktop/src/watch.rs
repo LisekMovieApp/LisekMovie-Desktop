@@ -43,6 +43,8 @@ pub struct PlayRequest {
     pub title: String,
     /// `true`: ignore the saved resume position.
     pub from_start: bool,
+    /// Start here (seconds), e.g. at a chapter. Wins over `from_start`.
+    pub start_at: Option<f64>,
 }
 
 /// Messages of the player screen.
@@ -54,6 +56,8 @@ pub enum Message {
     // Internal.
     Started(Box<Result<Started, ApiError>>),
     NextLoaded(Option<NextEpisode>),
+    ChaptersLoaded(Vec<lisek_core::Chapter>),
+    SeekChapter(f64),
     Reported(Box<Result<ProgressAck, ApiError>>),
     Player(PlayerEvent),
     Heartbeat,
@@ -88,6 +92,7 @@ pub struct Started {
 pub enum Menu {
     Audio,
     Subtitles,
+    Chapters,
 }
 
 /// The player screen.
@@ -123,6 +128,8 @@ pub struct Watch {
     autoplay_next: bool,
     /// Highest video height asked from the server (quality setting).
     max_height: Option<i32>,
+    /// Chapters from the item details (file or generated scenes).
+    chapters: Vec<lisek_core::Chapter>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -136,7 +143,7 @@ impl std::fmt::Debug for Watch {
 }
 
 /// libmpv, loaded once per process.
-fn mpv_library() -> Result<Arc<MpvLibrary>, String> {
+pub(crate) fn mpv_library() -> Result<Arc<MpvLibrary>, String> {
     static LIBRARY: OnceLock<Result<Arc<MpvLibrary>, String>> = OnceLock::new();
     LIBRARY
         .get_or_init(|| {
@@ -227,6 +234,7 @@ impl Watch {
             subtitles_lifted: false,
             autoplay_next: settings.autoplay_next,
             max_height: settings.quality.max_height(),
+            chapters: Vec::new(),
         };
         watch.resize(size);
         if watch.player.is_none() {
@@ -242,7 +250,9 @@ impl Watch {
         let request = StartRequest {
             // libmpv downmixes by itself, so all 8 channels are accepted.
             client: Some(ClientCapabilities::desktop(8, (0, 0))),
-            start_position_seconds: start_position.or(self.request.from_start.then_some(0.0)),
+            start_position_seconds: start_position
+                .or(self.request.start_at)
+                .or(self.request.from_start.then_some(0.0)),
             max_height: self.max_height,
             ..StartRequest::default()
         };
@@ -270,6 +280,7 @@ impl Watch {
             item_id: next.id.clone(),
             title: next.title.clone(),
             from_start: false,
+            start_at: None,
         })
     }
 
@@ -445,6 +456,14 @@ impl Watch {
                 Some(value) => self.seek_to(Duration::from_secs_f32(value.max(0.0))),
                 None => Task::none(),
             },
+            Message::ChaptersLoaded(chapters) => {
+                self.chapters = chapters;
+                Task::none()
+            }
+            Message::SeekChapter(seconds) => {
+                self.menu = None;
+                self.seek_to(Duration::from_secs_f64(seconds.max(0.0)))
+            }
             Message::SeekBy(seconds) => {
                 self.last_motion = Instant::now();
                 let now = self.status.position.unwrap_or_default().as_secs_f64();
@@ -573,10 +592,23 @@ impl Watch {
         }
         let client = self.client.clone();
         let item = self.request.item_id.clone();
-        Task::perform(
+        let next = Task::perform(
             async move { client.next_episode(&item).await.ok().flatten() },
             Message::NextLoaded,
-        )
+        );
+        let client = self.client.clone();
+        let item = self.request.item_id.clone();
+        let chapters = Task::perform(
+            async move {
+                client
+                    .item_details(&item)
+                    .await
+                    .map(|d| d.chapters)
+                    .unwrap_or_default()
+            },
+            Message::ChaptersLoaded,
+        );
+        Task::batch([next, chapters])
     }
 
     fn add_server_subtitle(&mut self, id: &str) {
@@ -834,6 +866,15 @@ impl Watch {
                     .on_press(Message::ToggleMenu(Menu::Audio)),
             );
         }
+        if !self.chapters.is_empty() {
+            bar = bar.push(
+                button(text(self.t("item.chapters")).size(font::SM))
+                    .style(lisek_ui::theme::style::button_chip(
+                        self.menu == Some(Menu::Chapters),
+                    ))
+                    .on_press(Message::ToggleMenu(Menu::Chapters)),
+            );
+        }
         bar = bar.push(
             widget::icon_button(Icon::Subtitles).on_press(Message::ToggleMenu(Menu::Subtitles)),
         );
@@ -876,6 +917,23 @@ impl Watch {
                 .on_press(message)
         };
         match menu {
+            Menu::Chapters => {
+                let now = self.status.position.unwrap_or_default().as_secs_f64();
+                let current = self.chapters.iter().rposition(|c| c.start_seconds <= now);
+                for (i, chapter) in self.chapters.iter().enumerate() {
+                    let name = chapter.title.clone().unwrap_or_else(|| {
+                        format!("{} {}", self.t("item.chapter"), chapter.index + 1)
+                    });
+                    items = items.push(entry(
+                        format!(
+                            "{}  {name}",
+                            format_time(Duration::from_secs_f64(chapter.start_seconds.max(0.0)))
+                        ),
+                        current == Some(i),
+                        Message::SeekChapter(chapter.start_seconds),
+                    ));
+                }
+            }
             Menu::Audio => {
                 for track in self.status.tracks(TrackKind::Audio) {
                     items = items.push(entry(
