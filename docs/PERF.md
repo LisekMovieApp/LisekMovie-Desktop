@@ -111,9 +111,11 @@ The audio player is a second libmpv instance with `vo=null` and no render thread
 most of the CPU is the UI redrawing the progress bar under llvmpipe. Re-check on a
 real GPU and on weak hardware before 1.0.
 
-Observation on llvmpipe only: with the GPU renderer, screenshots of a playing video
-sometimes catch a black frame; with `--renderer software` they never do. To check
-on real GPUs (live checks in the M6 report).
+Fixed in 0.2.0: with the GPU renderer a playing video flickered (seen on Windows,
+and as black frames in screenshots on llvmpipe: 26 of 40). Iced 0.14 uploads images
+over 2 MB to the GPU on a worker thread, so a new frame's handle drew nothing until
+its upload finished. The player now shows a frame only once `image::allocate` has
+finished, and keeps the previous one on screen until then (0 of 40 black).
 
 ## Books (M7)
 

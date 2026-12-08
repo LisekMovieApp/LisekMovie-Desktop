@@ -60,6 +60,8 @@ pub enum Message {
     SeekChapter(f64),
     Reported(Box<Result<ProgressAck, ApiError>>),
     Player(PlayerEvent),
+    /// A video frame is in GPU memory and can be shown without a gap.
+    FrameReady(Result<image::Allocation, image::Error>),
     Heartbeat,
     Tick,
     MouseMoved,
@@ -104,7 +106,12 @@ pub struct Watch {
     proxy: Option<Arc<StreamProxy>>,
     player: Option<MpvPlayer>,
     status: PlayerStatus,
-    frame: Option<image::Handle>,
+    /// The frame on screen. Holding its allocation keeps it drawable.
+    frame: Option<image::Allocation>,
+    /// A newer frame is being uploaded; frames that arrive meanwhile are
+    /// picked up when it is done (only the latest one matters).
+    frame_uploading: bool,
+    frame_waiting: bool,
     error: Option<String>,
     heartbeat: Duration,
     /// Last `paused` state reported to the server.
@@ -216,6 +223,8 @@ impl Watch {
             player,
             status: PlayerStatus::default(),
             frame: None,
+            frame_uploading: false,
+            frame_waiting: false,
             error,
             heartbeat: Duration::from_secs(u64::from(
                 lisek_core::playback::DEFAULT_HEARTBEAT_SECONDS,
@@ -417,6 +426,19 @@ impl Watch {
                 }
             },
             Message::Player(event) => self.on_player_event(event),
+            Message::FrameReady(result) => {
+                self.frame_uploading = false;
+                match result {
+                    // The old frame stays until this point, so the screen is
+                    // never empty between two frames.
+                    Ok(allocation) => self.frame = Some(allocation),
+                    Err(error) => tracing::debug!(?error, "video frame upload failed"),
+                }
+                if std::mem::take(&mut self.frame_waiting) {
+                    return self.upload_frame();
+                }
+                Task::none()
+            }
             Message::Heartbeat => {
                 if self.status.state == PlaybackState::Playing {
                     self.report(ProgressEvent::Heartbeat)
@@ -635,19 +657,29 @@ impl Watch {
         }
     }
 
+    /// Uploads the newest decoded frame. Large images reach the GPU
+    /// asynchronously in Iced 0.14; showing a handle before that draws
+    /// nothing for a frame, which made the video flicker. So a frame is shown
+    /// only once its upload is done.
+    fn upload_frame(&mut self) -> Task<Message> {
+        let Some(frame) = self.player.as_ref().and_then(|p| p.take_frame()) else {
+            return Task::none();
+        };
+        self.frame_uploading = true;
+        let handle = image::Handle::from_rgba(frame.width, frame.height, frame.pixels);
+        image::allocate(handle).map(Message::FrameReady)
+    }
+
     fn on_player_event(&mut self, event: PlayerEvent) -> Task<Message> {
         let Some(player) = &self.player else {
             return Task::none();
         };
         if event == PlayerEvent::Frame {
-            if let Some(frame) = player.take_frame() {
-                self.frame = Some(image::Handle::from_rgba(
-                    frame.width,
-                    frame.height,
-                    frame.pixels,
-                ));
+            if self.frame_uploading {
+                self.frame_waiting = true;
+                return Task::none();
             }
-            return Task::none();
+            return self.upload_frame();
         }
         self.status = player.status();
         // Status is shared with the player thread, so it can already say
@@ -755,7 +787,7 @@ impl Watch {
 
     pub fn view(&self) -> Element<'_, Message> {
         let video: Element<'_, Message> = match &self.frame {
-            Some(handle) => image(handle.clone())
+            Some(frame) => image(frame.handle().clone())
                 .content_fit(ContentFit::Contain)
                 .width(Length::Fill)
                 .height(Length::Fill)
