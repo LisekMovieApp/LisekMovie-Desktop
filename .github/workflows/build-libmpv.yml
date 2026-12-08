@@ -91,4 +91,12 @@ jobs:
               --title "Dependency mirror: libmpv for Linux and macOS ($tag)" \
               --notes "LGPL libmpv built by build-libmpv.yml from the sources pinned in scripts/libmpv-unix-pins.json (each archive has SOURCES.json). Copy the hashes from SHA256SUMS into the pins file's \"outputs\"."
           fi
-          gh release upload "$tag" *.tar.xz SHA256SUMS --clobber
+          # Published archives are never replaced: the pins file holds their
+          # hashes and rebuilds are not bit-identical. A new build needs a new
+          # mirror_tag in the pins file.
+          existing=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          if [ -n "$existing" ]; then
+            echo "$tag already has its archives; nothing uploaded (bump mirror_tag for a new build)."
+            exit 0
+          fi
+          gh release upload "$tag" *.tar.xz SHA256SUMS
