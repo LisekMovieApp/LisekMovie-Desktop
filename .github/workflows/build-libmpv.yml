@@ -43,6 +43,10 @@ jobs:
             build-essential pkg-config nasm python3-pip ninja-build \
             libasound2-dev libpulse-dev libfontconfig1-dev zlib1g-dev binutils
           python3 -m pip install --upgrade "meson>=1.4" jinja2
+          # mpv links with --prefer-static; the system's static archives are
+          # not built with -fPIC, so these system libraries must link shared.
+          rm -f /usr/lib/*-linux-gnu/libfontconfig.a /usr/lib/*-linux-gnu/libuuid.a \
+            /usr/lib/*-linux-gnu/libexpat.a /usr/lib/*-linux-gnu/libz.a
       - name: Tools (macOS)
         if: startsWith(matrix.platform, 'macos')
         run: |
