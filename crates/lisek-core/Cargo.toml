@@ -19,6 +19,8 @@ tracing.workspace = true
 thiserror.workspace = true
 url = { version = "2", features = ["serde"] }
 ring = "0.17"
+# Loopback stream proxy (reqwest already runs on Tokio).
+tokio = { version = "1", default-features = false, features = ["net", "io-util", "rt"] }
 
 [lints]
 workspace = true

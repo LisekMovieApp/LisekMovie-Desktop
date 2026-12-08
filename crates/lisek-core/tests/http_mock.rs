@@ -310,3 +310,61 @@ async fn next_episode_none_at_series_end() {
     assert_eq!((next.season, next.episode), (1, 2));
     assert!(api.next_episode("ep-9").await.unwrap().is_none());
 }
+
+// ---- stream proxy -----------------------------------------------------------
+
+/// Minimal HTTP/1.1 GET over a raw socket (what a media engine does).
+async fn raw_get(url: &str, range: Option<&str>) -> (String, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let url = url::Url::parse(url).unwrap();
+    let mut stream = tokio::net::TcpStream::connect((url.host_str().unwrap(), url.port().unwrap()))
+        .await
+        .unwrap();
+    let target = match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_owned(),
+    };
+    let range = range.map_or(String::new(), |r| format!("Range: {r}\r\n"));
+    let request = format!("GET {target} HTTP/1.1\r\nHost: x\r\n{range}\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let split = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&answer[..split]).into_owned();
+    (head, answer[split + 4..].to_vec())
+}
+
+#[tokio::test]
+async fn stream_proxy_forwards_range_and_hides_server() {
+    use wiremock::matchers::{header, query_param};
+
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/playback/s1/stream"))
+        .and(query_param("ticket", "T"))
+        .and(header("range", "bytes=2-5"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("content-range", "bytes 2-5/10")
+                .insert_header("content-type", "video/mp4")
+                .set_body_bytes(b"2345".to_vec()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let api = signed_in(&server);
+    let proxy = lisek_core::StreamProxy::start(&api).await.unwrap();
+    let local = proxy.local_url("/api/playback/s1/stream?ticket=T");
+    assert!(local.starts_with("http://127.0.0.1:"));
+
+    let (head, body) = raw_get(&local, Some("bytes=2-5")).await;
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert!(head.contains("content-range: bytes 2-5/10"), "{head}");
+    assert_eq!(body, b"2345");
+
+    // Without the secret path segment the proxy answers nothing useful.
+    let base = local.split('/').take(3).collect::<Vec<_>>().join("/");
+    let (head, _) = raw_get(&format!("{base}/api/playback/s1/stream?ticket=T"), None).await;
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+}

@@ -54,7 +54,12 @@ pub async fn newer_release(
     let verifier = Arc::new(
         LisekVerifier::new(provider.clone(), None).map_err(|e| ApiError::Setup(e.to_string()))?,
     );
-    let http = crate::client::build_http(info, provider, verifier)?;
+    let http = crate::client::build_http(
+        info,
+        provider,
+        verifier,
+        Some(crate::client::REQUEST_TIMEOUT),
+    )?;
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
     let response = http
         .get(url)

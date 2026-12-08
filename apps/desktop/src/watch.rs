@@ -1,0 +1,965 @@
+//! Video player screen (`/watch/[id]` in the web panel).
+//!
+//! Starts a playback session on the server, plays its stream with libmpv
+//! ([`MpvPlayer`]) and reports progress the way the server asks
+//! (`docs/SERVER_API.md` §6): `play` on start, `pause`/`seek` on change, a
+//! heartbeat on the server's interval and a final `stop`/`ended`.
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use iced::futures::channel::mpsc;
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{
+    Column, Space, button, column, container, image, mouse_area, row, slider, stack, text,
+};
+use iced::{
+    Alignment, Background, Color, ContentFit, Element, Length, Padding, Subscription, Task,
+};
+use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, ProgressAck};
+use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse, StreamProxy};
+use lisek_player::mpv::{MpvOptions, MpvPlayer};
+use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
+use lisek_player::{PlaybackState, Player, PlayerEvent, PlayerStatus, TrackKind};
+use lisek_ui::theme::tokens::{color, space as gap, text as font};
+use lisek_ui::{Icon, widget};
+
+use crate::app::api_error_text;
+use crate::i18n::{Lang, tr};
+
+/// Controls hide after this long without mouse movement while playing.
+const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
+/// Seconds the "next episode" card counts down before playing it.
+const NEXT_COUNTDOWN: u64 = 10;
+/// Step of the arrow keys.
+const SEEK_STEP: Duration = Duration::from_secs(10);
+
+/// What to play.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayRequest {
+    pub item_id: String,
+    /// Shown until the server answers.
+    pub title: String,
+    /// `true`: ignore the saved resume position.
+    pub from_start: bool,
+}
+
+/// Messages of the player screen.
+#[derive(Debug, Clone)]
+pub enum Message {
+    // To the app.
+    Close,
+    SessionLost,
+    // Internal.
+    Started(Box<Result<Started, ApiError>>),
+    NextLoaded(Option<NextEpisode>),
+    Reported(Box<Result<ProgressAck, ApiError>>),
+    Player(PlayerEvent),
+    Heartbeat,
+    Tick,
+    MouseMoved,
+    TogglePause,
+    SeekDrag(f32),
+    SeekRelease,
+    SeekBy(i64),
+    Volume(f32),
+    ToggleMute,
+    ToggleMenu(Menu),
+    SelectAudio(i64),
+    SelectSubtitle(Option<i64>),
+    AddSubtitle(String),
+    PlayNext,
+    CancelNext,
+    ToggleFullscreen,
+    Key(keyboard::Event),
+}
+
+/// A started session and, for `https` servers, the loopback proxy that
+/// carries its streams (libmpv cannot use the client's TLS checks).
+#[derive(Debug, Clone)]
+pub struct Started {
+    response: StartResponse,
+    proxy: Option<Arc<StreamProxy>>,
+}
+
+/// Open track menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Audio,
+    Subtitles,
+}
+
+/// The player screen.
+pub struct Watch {
+    lang: Lang,
+    client: ApiClient,
+    request: PlayRequest,
+    session: Option<StartResponse>,
+    proxy: Option<Arc<StreamProxy>>,
+    player: Option<MpvPlayer>,
+    status: PlayerStatus,
+    frame: Option<image::Handle>,
+    error: Option<String>,
+    heartbeat: Duration,
+    /// Last `paused` state reported to the server.
+    reported_paused: Option<bool>,
+    finished: bool,
+    /// The end of the media was handled (reported, countdown started).
+    end_handled: bool,
+    next: Option<NextEpisode>,
+    next_deadline: Option<Instant>,
+    seek_preview: Option<f32>,
+    menu: Option<Menu>,
+    last_motion: Instant,
+    fullscreen: bool,
+    /// External subtitles already handed to mpv (server track ids).
+    added_subtitles: Vec<String>,
+    /// Size of the window, logical pixels; the video fills it.
+    size: (f32, f32),
+    /// Whether subtitles are currently lifted above the control bar.
+    subtitles_lifted: bool,
+}
+
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watch")
+            .field("request", &self.request)
+            .field("session", &self.session)
+            .field("status", &self.status.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// libmpv, loaded once per process.
+fn mpv_library() -> Result<Arc<MpvLibrary>, String> {
+    static LIBRARY: OnceLock<Result<Arc<MpvLibrary>, String>> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| {
+            MpvLibrary::load_first(&default_candidates())
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        })
+        .clone()
+}
+
+/// Player notifications waiting for the subscription. There is at most one
+/// player at a time; a new player replaces the receiver.
+static EVENTS: Mutex<Option<mpsc::UnboundedReceiver<PlayerEvent>>> = Mutex::new(None);
+
+/// Increases with every player, so the event subscription restarts.
+static PLAYER_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn create_player() -> Result<(MpvPlayer, u64), String> {
+    let library = mpv_library()?;
+    let (sender, receiver) = mpsc::unbounded();
+    let player = MpvPlayer::new(
+        library,
+        &MpvOptions::default(),
+        Arc::new(move |event| {
+            let _ = sender.unbounded_send(event);
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    *EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
+    let serial = PLAYER_SERIAL.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    Ok((player, serial))
+}
+
+fn player_events(_serial: &u64) -> mpsc::UnboundedReceiver<PlayerEvent> {
+    EVENTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        // No player: a stream that ends at once.
+        .unwrap_or_else(|| mpsc::unbounded().1)
+}
+
+impl Watch {
+    /// Opens the player and starts a playback session.
+    pub fn open(
+        lang: Lang,
+        client: ApiClient,
+        request: PlayRequest,
+        size: (f32, f32),
+    ) -> (Self, Task<Message>) {
+        let (player, error) = match create_player() {
+            Ok((player, _)) => (Some(player), None),
+            Err(reason) => (
+                None,
+                Some(format!("{} {reason}", tr(lang, "player.unavailable"))),
+            ),
+        };
+        let mut watch = Self {
+            lang,
+            client,
+            request,
+            session: None,
+            proxy: None,
+            player,
+            status: PlayerStatus::default(),
+            frame: None,
+            error,
+            heartbeat: Duration::from_secs(u64::from(
+                lisek_core::playback::DEFAULT_HEARTBEAT_SECONDS,
+            )),
+            reported_paused: None,
+            finished: false,
+            end_handled: false,
+            next: None,
+            next_deadline: None,
+            seek_preview: None,
+            menu: None,
+            last_motion: Instant::now(),
+            fullscreen: false,
+            added_subtitles: Vec::new(),
+            size,
+            subtitles_lifted: false,
+        };
+        watch.resize(size);
+        if watch.player.is_none() {
+            return (watch, Task::none());
+        }
+        let task = watch.start(None);
+        (watch, task)
+    }
+
+    fn start(&self, start_position: Option<f64>) -> Task<Message> {
+        let client = self.client.clone();
+        let item = self.request.item_id.clone();
+        let request = StartRequest {
+            // libmpv downmixes by itself, so all 8 channels are accepted.
+            client: Some(ClientCapabilities::desktop(8, (0, 0))),
+            start_position_seconds: start_position.or(self.request.from_start.then_some(0.0)),
+            ..StartRequest::default()
+        };
+        Task::perform(
+            async move {
+                let response = client.start_playback(&item, &request).await?;
+                let proxy = if client.address().is_encrypted() {
+                    Some(Arc::new(StreamProxy::start(&client).await?))
+                } else {
+                    None
+                };
+                Ok(Started { response, proxy })
+            },
+            |r| Message::Started(Box::new(r)),
+        )
+    }
+
+    fn t(&self, key: &'static str) -> &'static str {
+        tr(self.lang, key)
+    }
+
+    /// The episode to play next, once the user asked for it.
+    pub fn next_request(&self) -> Option<PlayRequest> {
+        self.next.as_ref().map(|next| PlayRequest {
+            item_id: next.id.clone(),
+            title: next.title.clone(),
+            from_start: false,
+        })
+    }
+
+    /// Window resized (logical pixels).
+    pub fn resize(&mut self, size: (f32, f32)) {
+        self.size = size;
+        if let Some(player) = &self.player {
+            player.set_video_size(size.0.round() as u32, size.1.round() as u32);
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            Subscription::run_with(
+                PLAYER_SERIAL.load(std::sync::atomic::Ordering::SeqCst),
+                player_events,
+            )
+            .map(Message::Player),
+        ];
+        if self.session.is_some() && !self.finished {
+            subs.push(iced::time::every(self.heartbeat).map(|_| Message::Heartbeat));
+        }
+        // Hides the controls and drives the next-episode countdown.
+        subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        Subscription::batch(subs)
+    }
+
+    /// Ends the server session (`stop`). Called when leaving the screen.
+    pub fn stop(&mut self) -> Task<Message> {
+        if let Some(player) = &mut self.player {
+            let _ = player.stop();
+        }
+        if self.finished {
+            return Task::none();
+        }
+        self.finished = true;
+        self.report(ProgressEvent::Stop)
+    }
+
+    fn report(&mut self, event: ProgressEvent) -> Task<Message> {
+        let Some(session) = &self.session else {
+            return Task::none();
+        };
+        let progress = PlaybackProgress {
+            session_id: session.session_id.clone(),
+            position_seconds: self.status.position.map_or(0.0, |p| p.as_secs_f64()),
+            duration_seconds: self
+                .status
+                .duration
+                .map(|d| d.as_secs_f64())
+                .or(session.duration_seconds)
+                .unwrap_or(0.0),
+            paused: self.status.paused,
+            event,
+            buffered_seconds: self.status.buffered.map(|b| b.as_secs_f64()),
+            dropped_frames: None,
+        };
+        let client = self.client.clone();
+        Task::perform(
+            async move { client.report_progress(&progress).await },
+            |r| Message::Reported(Box::new(r)),
+        )
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.lift_subtitles();
+        task
+    }
+
+    /// Keeps subtitles above the control bar while it is shown.
+    fn lift_subtitles(&mut self) {
+        let lift = self.controls_visible();
+        if lift == self.subtitles_lifted {
+            return;
+        }
+        self.subtitles_lifted = lift;
+        if let Some(player) = &self.player {
+            // In script pixels of a 720-line frame; mpv's default is 22.
+            let margin = if lift { "110" } else { "22" };
+            let _ = player.set_property("sub-margin-y", margin);
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Close | Message::SessionLost => Task::none(),
+            Message::Started(result) => self.on_started(*result),
+            Message::NextLoaded(next) => {
+                self.next = next;
+                if self.next.is_some() && self.status.ended {
+                    self.next_deadline = Some(Instant::now() + Duration::from_secs(NEXT_COUNTDOWN));
+                }
+                Task::none()
+            }
+            Message::Reported(result) => match *result {
+                Ok(ack) => {
+                    self.heartbeat = ack.heartbeat();
+                    Task::none()
+                }
+                Err(error) if error.status() == Some(401) => Task::done(Message::SessionLost),
+                Err(error) => {
+                    tracing::debug!(?error, "progress report failed");
+                    Task::none()
+                }
+            },
+            Message::Player(event) => self.on_player_event(event),
+            Message::Heartbeat => {
+                if self.status.state == PlaybackState::Playing {
+                    self.report(ProgressEvent::Heartbeat)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Tick => {
+                if let Some(deadline) = self.next_deadline
+                    && Instant::now() >= deadline
+                {
+                    self.next_deadline = None;
+                    return Task::done(Message::PlayNext);
+                }
+                Task::none()
+            }
+            Message::MouseMoved => {
+                self.last_motion = Instant::now();
+                Task::none()
+            }
+            Message::TogglePause => {
+                self.last_motion = Instant::now();
+                if self.status.ended {
+                    return self.seek_to(Duration::ZERO);
+                }
+                if let Some(player) = &mut self.player {
+                    let _ = player.set_paused(!self.status.paused);
+                }
+                Task::none()
+            }
+            Message::SeekDrag(value) => {
+                self.last_motion = Instant::now();
+                self.seek_preview = Some(value);
+                Task::none()
+            }
+            Message::SeekRelease => match self.seek_preview.take() {
+                Some(value) => self.seek_to(Duration::from_secs_f32(value.max(0.0))),
+                None => Task::none(),
+            },
+            Message::SeekBy(seconds) => {
+                self.last_motion = Instant::now();
+                let now = self.status.position.unwrap_or_default().as_secs_f64();
+                let mut target = (now + seconds as f64).max(0.0);
+                if let Some(duration) = self.status.duration {
+                    target = target.min(duration.as_secs_f64() - 1.0).max(0.0);
+                }
+                self.seek_to(Duration::from_secs_f64(target))
+            }
+            Message::Volume(volume) => {
+                if let Some(player) = &mut self.player {
+                    let _ = player.set_volume(f64::from(volume));
+                    if self.status.muted {
+                        let _ = player.set_muted(false);
+                    }
+                }
+                Task::none()
+            }
+            Message::ToggleMute => {
+                if let Some(player) = &mut self.player {
+                    let _ = player.set_muted(!self.status.muted);
+                }
+                Task::none()
+            }
+            Message::ToggleMenu(menu) => {
+                self.menu = (self.menu != Some(menu)).then_some(menu);
+                Task::none()
+            }
+            Message::SelectAudio(id) => {
+                self.menu = None;
+                if let Some(player) = &mut self.player {
+                    let _ = player.select_audio(Some(id));
+                }
+                Task::none()
+            }
+            Message::SelectSubtitle(id) => {
+                self.menu = None;
+                if let Some(player) = &mut self.player {
+                    let _ = player.select_subtitle(id);
+                }
+                Task::none()
+            }
+            Message::AddSubtitle(id) => {
+                self.menu = None;
+                self.add_server_subtitle(&id);
+                Task::none()
+            }
+            Message::PlayNext | Message::CancelNext => {
+                self.next_deadline = None;
+                if matches!(message, Message::CancelNext) {
+                    self.next = None;
+                }
+                Task::none()
+            }
+            Message::ToggleFullscreen => {
+                self.fullscreen = !self.fullscreen;
+                let mode = if self.fullscreen {
+                    iced::window::Mode::Fullscreen
+                } else {
+                    iced::window::Mode::Windowed
+                };
+                iced::window::latest().and_then(move |id| iced::window::set_mode(id, mode))
+            }
+            Message::Key(event) => self.on_key(event),
+        }
+    }
+
+    fn seek_to(&mut self, position: Duration) -> Task<Message> {
+        if let Some(player) = &mut self.player {
+            let _ = player.seek(position);
+            if self.status.ended {
+                let _ = player.set_paused(false);
+            }
+        }
+        self.status.position = Some(position);
+        self.status.ended = false;
+        self.end_handled = false;
+        self.next_deadline = None;
+        self.report(ProgressEvent::Seek)
+    }
+
+    /// URL the player opens for a server-relative stream or subtitle URL.
+    fn media_url(&self, relative: &str) -> String {
+        match &self.proxy {
+            Some(proxy) => proxy.local_url(relative),
+            None => self.client.stream_url(relative).to_string(),
+        }
+    }
+
+    fn on_started(&mut self, result: Result<Started, ApiError>) -> Task<Message> {
+        let session = match result {
+            Ok(Started { response, proxy }) => {
+                self.proxy = proxy;
+                response
+            }
+            Err(error) if error.status() == Some(401) => return Task::done(Message::SessionLost),
+            Err(error) => {
+                self.error = Some(api_error_text(self.lang, &error));
+                return Task::none();
+            }
+        };
+        tracing::info!(
+            mode = %session.mode,
+            hls = session.hls,
+            reasons = ?session.reasons,
+            "playback started"
+        );
+        let url = self.media_url(&session.stream_url);
+        let start = Duration::from_secs_f64(session.position_seconds.max(0.0));
+        if let Some(player) = &mut self.player
+            && let Err(error) = player.load(&url, start)
+        {
+            self.error = Some(error.to_string());
+        }
+        self.request.title = session.title.clone();
+        self.session = Some(session);
+        // An external subtitle the server selected is not inside the file.
+        if let Some(track) = self
+            .session
+            .as_ref()
+            .and_then(StartResponse::selected_subtitle_track)
+            .filter(|t| t.external)
+            .map(|t| t.id.clone())
+        {
+            self.add_server_subtitle(&track);
+        }
+        let client = self.client.clone();
+        let item = self.request.item_id.clone();
+        Task::perform(
+            async move { client.next_episode(&item).await.ok().flatten() },
+            Message::NextLoaded,
+        )
+    }
+
+    fn add_server_subtitle(&mut self, id: &str) {
+        let Some(track) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.subtitle_tracks.iter().find(|t| t.id == id))
+        else {
+            return;
+        };
+        let Some(url) = &track.url else { return };
+        let url = self.media_url(url);
+        let (id, title, language) = (
+            track.id.clone(),
+            track.title.clone().or_else(|| track.language.clone()),
+            track.language.clone(),
+        );
+        if let Some(player) = &mut self.player
+            && player
+                .add_subtitle(&url, title.as_deref(), language.as_deref())
+                .is_ok()
+        {
+            self.added_subtitles.push(id);
+        }
+    }
+
+    fn on_player_event(&mut self, event: PlayerEvent) -> Task<Message> {
+        let Some(player) = &self.player else {
+            return Task::none();
+        };
+        if event == PlayerEvent::Frame {
+            if let Some(frame) = player.take_frame() {
+                self.frame = Some(image::Handle::from_rgba(
+                    frame.width,
+                    frame.height,
+                    frame.pixels,
+                ));
+            }
+            return Task::none();
+        }
+        self.status = player.status();
+        // Status is shared with the player thread, so it can already say
+        // "ended" before the Ended event itself arrives: act on the status.
+        if self.status.ended && !self.end_handled {
+            self.end_handled = true;
+            if self.next.is_some() {
+                self.next_deadline = Some(Instant::now() + Duration::from_secs(NEXT_COUNTDOWN));
+            }
+            let report = self.report(ProgressEvent::Ended);
+            // `ended` closes the server session; no stop report follows.
+            self.finished = true;
+            return report;
+        }
+        match event {
+            PlayerEvent::Error(message) => {
+                self.error = Some(format!("{} {message}", self.t("player.failed")));
+                Task::none()
+            }
+            PlayerEvent::StateChanged
+                if matches!(
+                    self.status.state,
+                    PlaybackState::Playing | PlaybackState::Paused
+                ) && self.reported_paused != Some(self.status.paused) =>
+            {
+                let first = self.reported_paused.is_none();
+                self.reported_paused = Some(self.status.paused);
+                let event = if first || !self.status.paused {
+                    ProgressEvent::Play
+                } else {
+                    ProgressEvent::Pause
+                };
+                self.report(event)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
+        let keyboard::Event::KeyPressed { key, .. } = event else {
+            return Task::none();
+        };
+        let message = match key.as_ref() {
+            Key::Named(Named::Space) => Message::TogglePause,
+            Key::Character(c) if c.eq_ignore_ascii_case("k") => Message::TogglePause,
+            Key::Named(Named::ArrowLeft) => Message::SeekBy(-(SEEK_STEP.as_secs() as i64)),
+            Key::Named(Named::ArrowRight) => Message::SeekBy(SEEK_STEP.as_secs() as i64),
+            Key::Character(c) if c.eq_ignore_ascii_case("j") => Message::SeekBy(-10),
+            Key::Character(c) if c.eq_ignore_ascii_case("l") => Message::SeekBy(10),
+            Key::Named(Named::ArrowUp) => {
+                Message::Volume((self.status.volume + 5.0).min(100.0) as f32)
+            }
+            Key::Named(Named::ArrowDown) => {
+                Message::Volume((self.status.volume - 5.0).max(0.0) as f32)
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("m") => Message::ToggleMute,
+            Key::Character(c) if c.eq_ignore_ascii_case("f") => Message::ToggleFullscreen,
+            Key::Character(c) if c.eq_ignore_ascii_case("n") && self.next.is_some() => {
+                Message::PlayNext
+            }
+            Key::Named(Named::Escape) if self.menu.is_some() => {
+                self.menu = None;
+                return Task::none();
+            }
+            Key::Named(Named::Escape) if self.fullscreen => Message::ToggleFullscreen,
+            Key::Named(Named::Escape) | Key::Named(Named::BrowserBack) => Message::Close,
+            _ => return Task::none(),
+        };
+        Task::done(message)
+    }
+
+    // ---- view ----------------------------------------------------------------
+
+    fn controls_visible(&self) -> bool {
+        self.status.state != PlaybackState::Playing
+            || self.menu.is_some()
+            || self.seek_preview.is_some()
+            || self.last_motion.elapsed() < CONTROLS_TIMEOUT
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let video: Element<'_, Message> = match &self.frame {
+            Some(handle) => image(handle.clone())
+                .content_fit(ContentFit::Contain)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => Space::new().width(Length::Fill).height(Length::Fill).into(),
+        };
+        let mut layers: Vec<Element<'_, Message>> = vec![
+            container(video)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::BLACK)),
+                    ..container::Style::default()
+                })
+                .into(),
+        ];
+        if let Some(error) = &self.error {
+            layers.push(self.error_view(error));
+        } else {
+            if self.session.is_none() || self.status.state == PlaybackState::Loading {
+                layers.push(self.centered(text(self.t("common.loading")).size(font::LG)));
+            } else if self.status.buffering {
+                layers.push(self.centered(text(self.t("player.buffering")).size(font::LG)));
+            }
+            if self.controls_visible() {
+                layers.push(self.controls());
+            }
+            if let (true, Some(next)) = (self.status.ended, &self.next) {
+                layers.push(self.next_card(next));
+            }
+        }
+        let content = stack(layers).width(Length::Fill).height(Length::Fill);
+        mouse_area(content)
+            .on_move(|_| Message::MouseMoved)
+            .on_press(Message::MouseMoved)
+            .on_double_click(Message::ToggleFullscreen)
+            .into()
+    }
+
+    fn centered<'a>(&self, inner: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        container(inner)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+    }
+
+    fn error_view<'a>(&self, error: &str) -> Element<'a, Message> {
+        let body = column![
+            text(self.request.title.clone())
+                .size(font::XL2)
+                .font(widget::semibold()),
+            container(
+                text(error.to_owned())
+                    .size(font::BASE)
+                    .color(color::TEXT_BODY)
+            )
+            .max_width(640),
+            widget::primary_button(self.t("common.back")).on_press(Message::Close),
+        ]
+        .spacing(gap::S4)
+        .align_x(Alignment::Center);
+        self.centered(body)
+    }
+
+    fn controls(&self) -> Element<'_, Message> {
+        let top = row![
+            widget::icon_button(Icon::Back).on_press(Message::Close),
+            text(self.display_title())
+                .size(font::LG)
+                .font(widget::semibold()),
+        ]
+        .spacing(gap::S3)
+        .align_y(Alignment::Center);
+
+        let duration = self
+            .status
+            .duration
+            .or(self
+                .session
+                .as_ref()
+                .and_then(|s| s.duration_seconds)
+                .map(Duration::from_secs_f64))
+            .unwrap_or_default();
+        let position = self
+            .seek_preview
+            .map(|v| Duration::from_secs_f32(v.max(0.0)))
+            .or(self.status.position)
+            .unwrap_or_default();
+        let seekbar = slider(
+            0.0..=duration.as_secs_f32().max(1.0),
+            position.as_secs_f32(),
+            Message::SeekDrag,
+        )
+        .on_release(Message::SeekRelease)
+        .step(1.0_f32);
+
+        let play_icon = if self.status.paused || self.status.ended {
+            Icon::Play
+        } else {
+            Icon::Pause
+        };
+        let volume_icon = if self.status.muted || self.status.volume < 1.0 {
+            Icon::Muted
+        } else if self.status.volume < 50.0 {
+            Icon::VolumeLow
+        } else {
+            Icon::Volume
+        };
+        let mut bar = row![
+            widget::icon_button(play_icon).on_press(Message::TogglePause),
+            widget::icon_button(Icon::Rewind).on_press(Message::SeekBy(-10)),
+            widget::icon_button(Icon::Forward).on_press(Message::SeekBy(10)),
+            widget::icon_button(volume_icon).on_press(Message::ToggleMute),
+            slider(0.0..=100.0, self.status.volume as f32, Message::Volume)
+                .width(Length::Fixed(110.0)),
+            text(format!(
+                "{} / {}",
+                format_time(position),
+                format_time(duration)
+            ))
+            .size(font::SM)
+            .color(color::TEXT_BODY),
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(gap::S2)
+        .align_y(Alignment::Center);
+        if self.status.tracks(TrackKind::Audio).count() > 1 {
+            bar = bar.push(
+                button(text(self.t("browse.audio")).size(font::SM))
+                    .style(lisek_ui::theme::style::button_chip(
+                        self.menu == Some(Menu::Audio),
+                    ))
+                    .on_press(Message::ToggleMenu(Menu::Audio)),
+            );
+        }
+        bar = bar.push(
+            widget::icon_button(Icon::Subtitles).on_press(Message::ToggleMenu(Menu::Subtitles)),
+        );
+        if self.next.is_some() {
+            bar = bar.push(widget::icon_button(Icon::Next).on_press(Message::PlayNext));
+        }
+        bar = bar.push(
+            widget::icon_button(if self.fullscreen {
+                Icon::FullscreenExit
+            } else {
+                Icon::Fullscreen
+            })
+            .on_press(Message::ToggleFullscreen),
+        );
+
+        let mut bottom = Column::new().spacing(gap::S2);
+        if let Some(menu) = self.menu {
+            bottom = bottom.push(container(self.track_menu(menu)).align_right(Length::Fill));
+        }
+        bottom = bottom.push(seekbar).push(bar);
+
+        container(column![top, Space::new().height(Length::Fill), bottom].spacing(gap::S2))
+            .padding(Padding::from([gap::S4, gap::S6]))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(lisek_ui::theme::style::container_hero_scrim)
+            .into()
+    }
+
+    fn display_title(&self) -> String {
+        self.request.title.clone()
+    }
+
+    fn track_menu(&self, menu: Menu) -> Element<'_, Message> {
+        let mut items = Column::new().spacing(gap::S1).width(Length::Fixed(300.0));
+        let entry = |label: String, selected: bool, message: Message| {
+            button(text(label).size(font::SM))
+                .width(Length::Fill)
+                .style(lisek_ui::theme::style::button_row(selected))
+                .on_press(message)
+        };
+        match menu {
+            Menu::Audio => {
+                for track in self.status.tracks(TrackKind::Audio) {
+                    items = items.push(entry(
+                        track_label(self.lang, track),
+                        Some(track.id) == self.status.audio,
+                        Message::SelectAudio(track.id),
+                    ));
+                }
+            }
+            Menu::Subtitles => {
+                items = items.push(entry(
+                    self.t("player.subtitles_off").to_owned(),
+                    self.status.subtitle.is_none(),
+                    Message::SelectSubtitle(None),
+                ));
+                for track in self.status.tracks(TrackKind::Subtitle) {
+                    items = items.push(entry(
+                        track_label(self.lang, track),
+                        Some(track.id) == self.status.subtitle,
+                        Message::SelectSubtitle(Some(track.id)),
+                    ));
+                }
+                // External files next to the video that mpv does not have yet.
+                if let Some(session) = &self.session {
+                    for track in session.subtitle_tracks.iter().filter(|t| {
+                        t.external && t.url.is_some() && !self.added_subtitles.contains(&t.id)
+                    }) {
+                        let label = track
+                            .title
+                            .clone()
+                            .or_else(|| track.language.clone())
+                            .unwrap_or_else(|| track.id.clone());
+                        items = items.push(entry(
+                            format!("{label} ({})", self.t("player.external")),
+                            false,
+                            Message::AddSubtitle(track.id.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+        container(items)
+            .padding(gap::S2)
+            .style(lisek_ui::theme::style::container_raised)
+            .into()
+    }
+
+    fn next_card<'a>(&self, next: &'a NextEpisode) -> Element<'a, Message> {
+        let label = self
+            .t("player.next_episode")
+            .replace("{season}", &next.season.to_string())
+            .replace("{episode}", &next.episode.to_string());
+        let countdown = self.next_deadline.map(|deadline| {
+            let left = deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
+            self.t("player.next_in")
+                .replace("{seconds}", &left.min(NEXT_COUNTDOWN).to_string())
+        });
+        let mut body = column![
+            text(next.title.as_str())
+                .size(font::LG)
+                .font(widget::semibold()),
+            text(label).size(font::BASE).color(color::TEXT_BODY),
+        ]
+        .spacing(gap::S2);
+        if let Some(countdown) = countdown {
+            body = body.push(widget::muted(countdown));
+        }
+        body = body.push(
+            row![
+                widget::primary_button(self.t("player.play_next")).on_press(Message::PlayNext),
+                widget::secondary_button(self.t("player.cancel")).on_press(Message::CancelNext),
+            ]
+            .spacing(gap::S2),
+        );
+        container(
+            container(body)
+                .padding(gap::S6)
+                .max_width(420)
+                .style(lisek_ui::theme::style::container_raised),
+        )
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill)
+        .padding(Padding::from([120.0, gap::S8]))
+        .into()
+    }
+}
+
+fn track_label(lang: Lang, track: &lisek_player::Track) -> String {
+    let mut parts = Vec::new();
+    if let Some(title) = track.title.as_deref().filter(|t| !t.is_empty()) {
+        parts.push(title.to_owned());
+    }
+    if let Some(language) = track.language.as_deref().filter(|l| !l.is_empty()) {
+        parts.push(language.to_owned());
+    }
+    if let Some(codec) = track.codec.as_deref() {
+        parts.push(codec.to_owned());
+    }
+    if track.forced {
+        parts.push(tr(lang, "player.forced").to_owned());
+    }
+    if parts.is_empty() {
+        format!("#{}", track.id)
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// `1:02:03` or `2:03`.
+pub fn format_time(duration: Duration) -> String {
+    let total = duration.as_secs();
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_time() {
+        assert_eq!(format_time(Duration::from_secs(0)), "0:00");
+        assert_eq!(format_time(Duration::from_secs(125)), "2:05");
+        assert_eq!(format_time(Duration::from_secs(3723)), "1:02:03");
+    }
+}

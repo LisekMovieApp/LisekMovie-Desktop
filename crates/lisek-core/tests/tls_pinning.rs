@@ -135,3 +135,32 @@ async fn connect_does_not_fall_back_to_http_on_certificate_errors() {
         Some(ErrorKind::CertificateUntrusted)
     );
 }
+
+#[tokio::test]
+async fn stream_proxy_uses_the_pinned_certificate() {
+    let (port, sha) = self_signed_server().await;
+    let address = ServerAddress::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+    let pinned = ApiClient::with_pinned_certificate(address.clone(), info(), Some(sha)).unwrap();
+    let proxy = lisek_core::StreamProxy::start(&pinned).await.unwrap();
+    let body = plain_get(&proxy.local_url("/api/health")).await;
+    assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+    assert!(body.contains("lisek-server"), "{body}");
+
+    // Without the pin the self-signed certificate is refused upstream.
+    let unpinned = ApiClient::new(address, info()).unwrap();
+    let proxy = lisek_core::StreamProxy::start(&unpinned).await.unwrap();
+    let body = plain_get(&proxy.local_url("/api/health")).await;
+    assert!(body.starts_with("HTTP/1.1 502"), "{body}");
+}
+
+/// Plain HTTP GET against the local proxy, whole answer as text.
+async fn plain_get(url: &str) -> String {
+    let rest = url.trim_start_matches("http://");
+    let (host, target) = rest.split_once('/').unwrap();
+    let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+    let request = format!("GET /{target} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    String::from_utf8_lossy(&answer).into_owned()
+}

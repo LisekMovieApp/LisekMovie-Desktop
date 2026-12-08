@@ -73,13 +73,20 @@ impl ApiClient {
                 .map_err(|e| ApiError::Setup(e.to_string()))?,
         );
         Ok(Self {
-            http: build_http(&info, provider, verifier.clone())?,
+            http: build_http(&info, provider, verifier.clone(), Some(REQUEST_TIMEOUT))?,
             verifier,
             pin,
             address,
             info: Arc::new(info),
             token: None,
         })
+    }
+
+    /// An HTTP client with the same TLS checks (pinned certificate included)
+    /// but no limit on the total request time, for media streams.
+    pub(crate) fn streaming_http(&self) -> Result<reqwest::Client, ApiError> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        build_http(&self.info, provider, self.verifier.clone(), None)
     }
 
     /// Fingerprint this client is pinned to, if any.
@@ -562,6 +569,7 @@ pub(crate) fn build_http(
     info: &ClientInfo,
     provider: Arc<rustls::crypto::CryptoProvider>,
     verifier: Arc<LisekVerifier>,
+    timeout: Option<Duration>,
 ) -> Result<reqwest::Client, ApiError> {
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -569,10 +577,15 @@ pub(crate) fn build_http(
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT);
+    let builder = match timeout {
+        Some(total) => builder.timeout(total),
+        // Streams last as long as the film; only a stalled read fails.
+        None => builder.read_timeout(REQUEST_TIMEOUT),
+    };
+    builder
         .user_agent(format!(
             "{}/{}",
             header_safe(&info.client).replace(' ', "-"),

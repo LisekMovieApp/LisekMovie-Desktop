@@ -8,6 +8,7 @@ mod browse;
 mod i18n;
 mod images;
 mod services;
+mod watch;
 
 use std::time::Duration;
 

@@ -348,6 +348,11 @@ impl MpvPlayer {
         self.video.as_ref().and_then(VideoThread::take_frame)
     }
 
+    /// Sets any mpv property from a string (e.g. `sub-margin-y`).
+    pub fn set_property(&self, name: &str, value: &str) -> Result<(), PlayerError> {
+        self.core.set_string(name, value)
+    }
+
     /// Reads any mpv property as a string (diagnostics, tests).
     pub fn property(&self, name: &str) -> Option<String> {
         self.core.get_string(name)

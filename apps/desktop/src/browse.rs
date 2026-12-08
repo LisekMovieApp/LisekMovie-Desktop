@@ -110,6 +110,7 @@ pub enum Message {
     Logout,
     SessionLost,
     About,
+    Play(crate::watch::PlayRequest),
     // Navigation.
     Home,
     Back,
@@ -169,6 +170,11 @@ pub struct Browser {
 }
 
 impl Browser {
+    /// The signed-in API client of this server.
+    pub fn client(&self) -> ApiClient {
+        self.client.clone()
+    }
+
     /// Opens the home page of a server and starts loading it.
     pub fn open(
         lang: Lang,
@@ -470,9 +476,11 @@ impl Browser {
     /// handled by the app before they reach this.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::SwitchServer | Message::Logout | Message::SessionLost | Message::About => {
-                Task::none()
-            }
+            Message::SwitchServer
+            | Message::Logout
+            | Message::SessionLost
+            | Message::About
+            | Message::Play(_) => Task::none(),
             Message::Home => {
                 if matches!(self.page, Page::Home(_)) {
                     return to_top();
@@ -1490,14 +1498,23 @@ impl Browser {
                     .max_width(680),
             );
         }
-        info = info.push(
-            row![
-                widget::primary_button(self.t("home.play")),
-                widget::muted(self.t("browse.playback_later")),
-            ]
-            .spacing(gap::S3)
-            .align_y(Alignment::Center),
-        );
+        if !item.is_series() && !item.is_collection() {
+            let play = |from_start| {
+                Message::Play(crate::watch::PlayRequest {
+                    item_id: item.id.clone(),
+                    title: item.title.clone(),
+                    from_start,
+                })
+            };
+            info = info.push(
+                row![
+                    widget::primary_button(self.t("home.play")).on_press(play(false)),
+                    widget::secondary_button(self.t("player.start_over")).on_press(play(true)),
+                ]
+                .spacing(gap::S3)
+                .align_y(Alignment::Center),
+            );
+        }
         let overlay = container(
             column![
                 self.back_button(),
@@ -1649,7 +1666,9 @@ impl Browser {
             meta.push(self.t("browse.watched").to_owned());
         }
         let mut info = column![
-            text(title).size(font::BASE).font(widget::semibold()),
+            text(title.clone())
+                .size(font::BASE)
+                .font(widget::semibold()),
             text(meta.join(" · "))
                 .size(font::XS)
                 .color(color::TEXT_MUTED),
@@ -1662,12 +1681,22 @@ impl Browser {
                     .color(color::TEXT_BODY),
             );
         }
-        button(row![thumb, info].spacing(gap::S4))
-            .padding(gap::S2)
-            .width(Length::Fill)
-            .style(style::button_card)
-            .on_press(Message::OpenItem(episode.id.clone()))
-            .into()
+        let play =
+            widget::icon_button(Icon::Play).on_press(Message::Play(crate::watch::PlayRequest {
+                item_id: episode.id.clone(),
+                title: title.clone(),
+                from_start: false,
+            }));
+        button(
+            row![thumb, container(info).width(Length::Fill), play]
+                .spacing(gap::S4)
+                .align_y(Alignment::Center),
+        )
+        .padding(gap::S2)
+        .width(Length::Fill)
+        .style(style::button_card)
+        .on_press(Message::OpenItem(episode.id.clone()))
+        .into()
     }
 
     fn people_block<'a>(&self, people: &'a [Credit]) -> Element<'a, Message> {

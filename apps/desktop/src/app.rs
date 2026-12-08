@@ -115,6 +115,8 @@ enum Screen {
     ChangePassword(PasswordForm),
     /// Signed in: browsing the server.
     Browse(Box<Browser>),
+    /// Playing a video; the browser waits in `App::stashed`.
+    Watch(Box<crate::watch::Watch>),
     About,
 }
 
@@ -145,6 +147,7 @@ pub enum Message {
     PasswordChangeDone(Box<Result<LoginResponse, ApiError>>),
     LoggedOut(String, Box<Result<(), ApiError>>),
     Browse(browse::Message),
+    Watch(crate::watch::Message),
     Key(keyboard::Event),
     Resized(Size),
     Exit,
@@ -170,6 +173,8 @@ pub struct App {
     player: Option<Result<String, String>>,
     /// Window width in logical pixels.
     width: f32,
+    /// Window height in logical pixels.
+    height: f32,
     /// Result of the last update check (about screen).
     update: Option<UpdateState>,
     /// Browsing state kept while the about screen is open.
@@ -211,6 +216,7 @@ impl App {
             screenshot: launch.screenshot,
             player: None,
             width: 1280.0,
+            height: 800.0,
             update: None,
             stashed: None,
         };
@@ -239,10 +245,14 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subs = vec![
             keyboard::listen().map(Message::Key),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
-        ])
+        ];
+        if let Screen::Watch(watch) = &self.screen {
+            subs.push(watch.subscription().map(Message::Watch));
+        }
+        Subscription::batch(subs)
     }
 
     fn t(&self, key: &'static str) -> &'static str {
@@ -388,6 +398,10 @@ impl App {
                 };
                 self.screen = Screen::Servers;
             }
+            Message::Key(event) if matches!(self.screen, Screen::Watch(_)) => {
+                return self.on_watch(crate::watch::Message::Key(event));
+            }
+            Message::Watch(message) => return self.on_watch(message),
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Tab) if modifiers.shift() => return operation::focus_previous(),
                 Key::Named(Named::Tab) => return operation::focus_next(),
@@ -410,6 +424,10 @@ impl App {
             Message::Key(_) => {}
             Message::Resized(size) => {
                 self.width = size.width;
+                self.height = size.height;
+                if let Screen::Watch(watch) = &mut self.screen {
+                    watch.resize((size.width, size.height));
+                }
                 if let Screen::Browse(browser) = &mut self.screen {
                     browser.width = size.width;
                 }
@@ -629,6 +647,14 @@ impl App {
             }
             browse::Message::Logout => self.logout(),
             browse::Message::About => Task::done(Message::OpenAbout),
+            browse::Message::Play(request) => {
+                let client = browser.client();
+                let previous = std::mem::replace(&mut self.screen, Screen::Servers);
+                if let Screen::Browse(browser) = previous {
+                    self.stashed = Some(browser);
+                }
+                self.start_watch(client, request)
+            }
             browse::Message::SessionLost => {
                 let id = browser.server_id.clone();
                 self.on_session_checked(
@@ -642,6 +668,62 @@ impl App {
                 )
             }
             message => browser.update(message).map(Message::Browse),
+        }
+    }
+
+    fn start_watch(
+        &mut self,
+        client: lisek_core::ApiClient,
+        request: crate::watch::PlayRequest,
+    ) -> Task<Message> {
+        let (watch, task) =
+            crate::watch::Watch::open(self.lang, client, request, (self.width, self.height));
+        self.screen = Screen::Watch(Box::new(watch));
+        task.map(Message::Watch)
+    }
+
+    /// Leaves the player: ends the server session and goes back to browsing.
+    fn close_watch(&mut self) -> Task<Message> {
+        let Screen::Watch(watch) = &mut self.screen else {
+            return Task::none();
+        };
+        let stop = watch.stop().map(Message::Watch);
+        let leave_fullscreen =
+            window::latest().and_then(|id| window::set_mode(id, window::Mode::Windowed));
+        self.screen = match self.stashed.take() {
+            Some(browser) => Screen::Browse(browser),
+            None => Screen::Servers,
+        };
+        Task::batch([stop, leave_fullscreen])
+    }
+
+    fn on_watch(&mut self, message: crate::watch::Message) -> Task<Message> {
+        use crate::watch::Message as W;
+        let Screen::Watch(watch) = &mut self.screen else {
+            // A late answer (e.g. the final report) after the player closed.
+            return Task::none();
+        };
+        match message {
+            W::Close => self.close_watch(),
+            W::SessionLost => {
+                let close = self.close_watch();
+                Task::batch([
+                    close,
+                    Task::done(Message::Browse(browse::Message::SessionLost)),
+                ])
+            }
+            W::PlayNext => {
+                let Some(request) = watch.next_request() else {
+                    return Task::none();
+                };
+                let stop = watch.stop().map(Message::Watch);
+                let client = self.stashed.as_ref().map(|b| b.client());
+                let Some(client) = client else {
+                    return stop;
+                };
+                Task::batch([stop, self.start_watch(client, request)])
+            }
+            message => watch.update(message).map(Message::Watch),
         }
     }
 
@@ -896,6 +978,7 @@ impl App {
                     browser.view().map(Message::Browse),
                 ]);
             }
+            Screen::Watch(watch) => return watch.view().map(Message::Watch),
             Screen::About => self.about_view(),
         };
         widget::page(column![

@@ -16,6 +16,7 @@ pub mod models;
 pub mod playback;
 pub mod secrets;
 pub mod server;
+pub mod stream_proxy;
 pub mod tls;
 pub mod updates;
 
@@ -37,6 +38,7 @@ pub use secrets::{SecretError, SecretStore};
 pub use server::{
     ApiLevel, Attempt, ConnectError, ServerIdentity, ServerProbe, connect, probe, probe_pinned,
 };
+pub use stream_proxy::StreamProxy;
 pub use tls::CertificateIssue;
 
 /// Version of this crate (and of the desktop client built from this workspace).
