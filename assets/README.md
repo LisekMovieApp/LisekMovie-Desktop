@@ -9,6 +9,7 @@ Copied from the LisekMovie server repository
 | `brand/logo_text.svg` | `LisekMovie-Frontend/src/lib/assets/logo_text.svg` | mark + wordmark (navbar) |
 | `brand/favicon.svg` | `LisekMovie-Frontend/src/lib/assets/favicon.svg` | |
 | `icons/app/*.png` | `LisekMovie-Frontend/static/icons/` | 32, 180 (apple-touch), 192, 512 px; maskable variants. Source for the Windows `.ico`, macOS `.icns` and Linux hicolor icons (generated in M1/M6). |
+| `icons/app/lisekmovie.ico` | generated from `icon-512.png` (Pillow; 16–256 px) | Windows exe icon (`apps/desktop/build.rs`) and MSI shortcut |
 | `icons/ui/*.svg` | `LisekMovie-Frontend/src/lib/components/Icon.svelte` | 60 UI icons, 24×24, stroke 2, `currentColor`. Extracted mechanically, paths unchanged. |
 
 ## License

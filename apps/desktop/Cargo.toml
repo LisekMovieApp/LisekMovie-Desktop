@@ -12,6 +12,10 @@ authors.workspace = true
 name = "lisekmovie"
 path = "src/main.rs"
 
+[build-dependencies]
+# Icon and version info inside lisekmovie.exe (Explorer, shortcuts, taskbar pins).
+winresource = { version = "0.1", default-features = false }
+
 [dependencies]
 lisek-core.workspace = true
 lisek-player.workspace = true

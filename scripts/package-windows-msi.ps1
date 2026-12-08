@@ -22,16 +22,8 @@ if (-not (Test-Path (Join-Path $stage 'lisekmovie.exe'))) { throw "missing porta
 $msiVersion = ($version -split '-')[0]
 $wixArch = if ($MpvArch -eq 'aarch64') { 'arm64' } else { 'x64' }
 
-# Windows wants an .ico for shortcuts: wrap the 192 px PNG (Vista+ PNG icons).
-$png = [IO.File]::ReadAllBytes((Join-Path $root 'assets/icons/app/icon-192.png'))
-$ico = Join-Path $root 'dist/lisekmovie.ico'
-$ms = New-Object IO.MemoryStream
-$w = New-Object IO.BinaryWriter($ms)
-$w.Write([UInt16]0); $w.Write([UInt16]1); $w.Write([UInt16]1)
-$w.Write([Byte]192); $w.Write([Byte]192); $w.Write([Byte]0); $w.Write([Byte]0)
-$w.Write([UInt16]1); $w.Write([UInt16]32); $w.Write([UInt32]$png.Length); $w.Write([UInt32]22)
-$w.Write($png); $w.Flush()
-[IO.File]::WriteAllBytes($ico, $ms.ToArray())
+# Shortcut and Add/Remove Programs icon: the same multi-size .ico as the exe.
+$ico = Join-Path $root 'assets/icons/app/lisekmovie.ico'
 
 $msi = Join-Path $root "dist/lisekmovie-$version-windows-$MpvArch-setup.msi"
 wix build (Join-Path $root 'packaging/windows/lisekmovie.wxs') `
