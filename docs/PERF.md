@@ -16,7 +16,7 @@ CPU. The renderer is chosen at start-up:
 | `--renderer software` or `LISEK_RENDERER=software` | tiny-skia, falls back to wgpu |
 | `ICED_BACKEND=...` (only when neither of the above is set) | passed to Iced unchanged |
 
-A settings option replaces the environment variable in M6.
+Since M6 the settings screen also chooses it (saved in `settings.json`, applied at the next start); the flag and the environment variable still win.
 
 ### Measurement (2026-12-07, M1 UI: servers screen)
 
@@ -96,3 +96,21 @@ old CPU): memory and scroll smoothness of both renderers on the home page.
   CPU figure says nothing about real GPUs).
 - Not measured yet: 1080p/4K files, the wgpu renderer on a real GPU, hardware decoding,
   Windows and macOS. To do on the owner's PC.
+
+## Music playback (M6)
+
+Measured in the cloud test machine (Xvfb, llvmpipe, release build, default renderer),
+with the mock server's music library and PulseAudio's null sink:
+
+| State | RSS | CPU |
+|---|---|---|
+| Music page open, nothing playing | 188 MB | idle |
+| Playing (audio-only libmpv, bar with progress) | 246 MB | ~8 % of one core |
+
+The audio player is a second libmpv instance with `vo=null` and no render thread;
+most of the CPU is the UI redrawing the progress bar under llvmpipe. Re-check on a
+real GPU and on weak hardware before 1.0.
+
+Observation on llvmpipe only: with the GPU renderer, screenshots of a playing video
+sometimes catch a black frame; with `--renderer software` they never do. To check
+on real GPUs (live checks in the M6 report).

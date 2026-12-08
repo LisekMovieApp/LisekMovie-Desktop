@@ -5,7 +5,8 @@ self-hosted media server, for Linux, Windows and macOS. Written in Rust with
 [Iced](https://iced.rs); video through libmpv. Add your servers, pick one, sign in,
 watch and listen.
 
-> **Status:** early development (milestone M1: application skeleton). Not usable yet.
+> **Status:** 0.1.0: films, series and music of a LisekMovie server, with a libmpv
+> player. Audiobooks and e-books come in a later version.
 
 ## Download and run
 
@@ -15,11 +16,17 @@ version 0.1.0 on, each with a SHA-256 checksum. Nothing else has to be installed
 
 | System | Package | How to run |
 |---|---|---|
-| Windows 10/11 x64, ARM64 | `…-windows-<arch>-setup.msi` (M6) | Run the installer |
+| Windows 10/11 x64, ARM64 | `…-windows-<arch>-setup.msi` | Run the installer |
 | Windows 10/11 x64, ARM64 | `…-windows-<arch>-portable.zip` | Unpack anywhere, start `lisekmovie.exe` |
-| Linux x86_64, aarch64 (glibc 2.31+) | `…-linux-<arch>.AppImage` (M6) | `chmod +x` the file and run it |
-| Debian/Ubuntu | `…_<arch>.deb` (M6, optional) | `sudo apt install ./file.deb` |
-| macOS 11+ Intel, Apple Silicon | `…-macos-<arch>.dmg` (M6) | Open, drag LisekMovie to Applications |
+| Linux x86_64, aarch64 (glibc 2.31+) | `…-linux-<arch>.AppImage` | `chmod +x` the file and run it |
+| Debian/Ubuntu | `…_<arch>.deb` | `sudo apt install ./file.deb` |
+| Linux, any | `…-linux-<arch>.tar.gz` | Unpack anywhere, run `lisekmovie` |
+| macOS 11+ Intel, Apple Silicon | `…-macos-<arch>.dmg` | Open, drag LisekMovie to Applications |
+
+The portable Windows zip keeps settings and caches in a `data` folder next to the
+program (it contains a `lisekmovie.portable` marker file; delete it to use the user
+profile instead). Settings are on the ⚙ screen; the renderer choice applies at the
+next start.
 
 Development builds of every commit are available as GitHub Actions artifacts
 (workflow **CI**, artifact `lisekmovie-<target>`).
@@ -49,10 +56,15 @@ Homebrew's `mpv`. Bundled LGPL builds for both come from
 `.github/workflows/build-libmpv.yml` (ADR-002).
 
 Without a LisekMovie server at hand, `tools/mock_server.py --video <file>` serves one film
-and one series with that file (sign in with password `test`).
+and one series with that file, plus a small music library with generated tones (sign
+in with password `test`).
+
+Packages: `scripts/package-windows.ps1` and `package-windows-msi.ps1` (Windows),
+`scripts/package-linux.sh` (.deb, AppImage, tar.gz), `scripts/package-macos.sh` (.dmg).
+Each bundles libmpv; `scripts/fetch-libmpv-unix.sh` fetches the pinned Linux/macOS build.
 
 Useful flags: `--version`, `--smoke-test` (checks start-up without a window),
-`--exit-after-ms <n>` and `--screenshot <file.png>` (GUI smoke test), `--screen add-server|about`,
+`--exit-after-ms <n>` and `--screenshot <file.png>` (GUI smoke test), `--screen add-server|settings`,
 `--check-player` (loads libmpv and reports; exit code 2 = player unavailable).
 Renderer: `--renderer software|gpu` or `LISEK_RENDERER` (default: gpu with software fallback, see [docs/PERF.md](docs/PERF.md)).
 Logs: `LISEK_LOG=debug`. Language: `LISEK_LANG=pl|en` (default: system language).
