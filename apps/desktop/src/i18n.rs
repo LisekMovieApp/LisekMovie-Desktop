@@ -330,8 +330,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "nav.about" => ("O aplikacji", "About"),
         "about.version" => ("Wersja", "Version"),
         "about.privacy" => (
-            "Aplikacja łączy się wyłącznie z wybranym serwerem. Brak telemetrii. Aktualizacje sprawdza na GitHubie tylko po kliknięciu.",
-            "The app connects only to the server you choose. No telemetry. It checks GitHub for updates only when you click.",
+            "Aplikacja łączy się wyłącznie z wybranym serwerem i z GitHubem, by sprawdzać aktualizacje (można wyłączyć w ustawieniach). Brak telemetrii.",
+            "The app connects only to the server you choose, and to GitHub to check for updates (can be turned off in the settings). No telemetry.",
         ),
         "about.check_updates" => ("Sprawdź aktualizacje", "Check for updates"),
         "about.updates_hint" => (
