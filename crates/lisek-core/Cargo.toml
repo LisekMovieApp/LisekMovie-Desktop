@@ -22,6 +22,7 @@ ring = "0.17"
 # Loopback stream proxy (reqwest already runs on Tokio).
 tokio = { version = "1", default-features = false, features = ["net", "io-util", "rt"] }
 zip = { version = "9.7", default-features = false, features = ["deflate-flate2"] }
+sha2 = "0.11"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]

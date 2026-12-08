@@ -3,9 +3,15 @@
 //! The check reads the public release list of a repository
 //! (`GET https://api.github.com/repos/{owner}/{repo}/releases`) and sends no
 //! data about the user or their servers. Clients run it only when the user
-//! asks for it.
+//! asks for it (or allowed it in the settings).
+//!
+//! It also downloads a release's packages: every file is checked against the
+//! release's `SHA256SUMS` before it is used.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -27,6 +33,38 @@ pub struct Release {
     pub url: String,
     /// Marked as a pre-release.
     pub prerelease: bool,
+    /// Files of the release (packages and `SHA256SUMS`).
+    pub assets: Vec<Asset>,
+}
+
+/// One file of a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub name: String,
+    /// Direct download URL.
+    pub url: String,
+    pub size: u64,
+}
+
+impl Release {
+    /// The asset with this exact name.
+    pub fn asset(&self, name: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.name == name)
+    }
+}
+
+/// Name of the checksum file every release carries.
+pub const CHECKSUMS: &str = "SHA256SUMS";
+
+/// Largest package the client downloads.
+pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +77,36 @@ struct GithubRelease {
     prerelease: bool,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+/// Base URL of the GitHub API. `LISEK_UPDATE_API` replaces it for tests, but
+/// only with `https://` or a loopback `http://` address.
+fn api_base() -> String {
+    const DEFAULT: &str = "https://api.github.com";
+    match std::env::var("LISEK_UPDATE_API") {
+        Ok(url) if allowed_url(&url) => url.trim_end_matches('/').to_owned(),
+        _ => DEFAULT.to_owned(),
+    }
+}
+
+/// `https://…`, or plain HTTP to this machine (tests).
+fn allowed_url(url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://localhost:")
+}
+
+fn http(
+    info: &ClientInfo,
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Client, ApiError> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(
+        LisekVerifier::new(provider.clone(), None).map_err(|e| ApiError::Setup(e.to_string()))?,
+    );
+    crate::client::build_http(info, provider, verifier, timeout)
 }
 
 /// Newest release of `repo` (`owner/name`) that is newer than `current`, or
@@ -50,17 +118,8 @@ pub async fn newer_release(
     include_prereleases: bool,
     info: &ClientInfo,
 ) -> Result<Option<Release>, ApiError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = Arc::new(
-        LisekVerifier::new(provider.clone(), None).map_err(|e| ApiError::Setup(e.to_string()))?,
-    );
-    let http = crate::client::build_http(
-        info,
-        provider,
-        verifier,
-        Some(crate::client::REQUEST_TIMEOUT),
-    )?;
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let http = http(info, Some(crate::client::REQUEST_TIMEOUT))?;
+    let url = format!("{}/repos/{repo}/releases?per_page=30", api_base());
     let response = http
         .get(url)
         .header("Accept", "application/vnd.github+json")
@@ -106,7 +165,125 @@ fn pick_newer(
             tag: r.tag_name,
             url: r.html_url,
             prerelease: r.prerelease,
+            assets: r
+                .assets
+                .into_iter()
+                .map(|a| Asset {
+                    name: a.name,
+                    url: a.browser_download_url,
+                    size: a.size,
+                })
+                .collect(),
         })
+}
+
+/// Reads the release's `SHA256SUMS`: file name to lower-case hex digest.
+pub async fn checksums(
+    release: &Release,
+    info: &ClientInfo,
+) -> Result<HashMap<String, String>, ApiError> {
+    let asset = release
+        .asset(CHECKSUMS)
+        .ok_or_else(|| ApiError::Decode(format!("the release has no {CHECKSUMS}")))?;
+    if !allowed_url(&asset.url) {
+        return Err(ApiError::Decode("insecure download address".into()));
+    }
+    let http = http(info, Some(crate::client::REQUEST_TIMEOUT))?;
+    let response = http
+        .get(&asset.url)
+        .send()
+        .await
+        .map_err(|e| ApiError::from_reqwest(&e))?;
+    let status = response.status();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| ApiError::from_reqwest(&e))?;
+    if !status.is_success() {
+        return Err(ApiError::from_response(status.as_u16(), None, &body));
+    }
+    if body.len() > 1024 * 1024 {
+        return Err(ApiError::Decode(format!("{CHECKSUMS} is too large")));
+    }
+    Ok(parse_checksums(&String::from_utf8_lossy(&body)))
+}
+
+/// Parses `sha256sum` output (`<hex>  <name>` or `<hex> *<name>`).
+pub fn parse_checksums(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|line| {
+            let (digest, name) = line.trim().split_once(char::is_whitespace)?;
+            let name = name.trim_start().trim_start_matches('*');
+            let valid = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
+            (valid && !name.is_empty()).then(|| (name.to_owned(), digest.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+/// Downloads `asset` to `dest` and checks it against `expected` (hex
+/// SHA-256). `progress` gets the bytes received so far. On any error the
+/// partial file is removed.
+pub async fn download(
+    asset: &Asset,
+    expected: &str,
+    dest: &Path,
+    info: &ClientInfo,
+    mut progress: impl FnMut(u64),
+) -> Result<(), ApiError> {
+    use sha2::{Digest, Sha256};
+    if !allowed_url(&asset.url) {
+        return Err(ApiError::Decode("insecure download address".into()));
+    }
+    if asset.size > MAX_PACKAGE_BYTES {
+        return Err(ApiError::Decode("the package is too large".into()));
+    }
+    let result = async {
+        let http = http(info, None)?;
+        let mut response = http
+            .get(&asset.url)
+            .send()
+            .await
+            .map_err(|e| ApiError::from_reqwest(&e))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ApiError::from_response(status.as_u16(), None, b""));
+        }
+        let io = |e: std::io::Error| ApiError::Setup(format!("{}: {e}", dest.display()));
+        let mut file = std::fs::File::create(dest).map_err(io)?;
+        let mut hasher = Sha256::new();
+        let mut received = 0u64;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| ApiError::from_reqwest(&e))?
+        {
+            received += chunk.len() as u64;
+            if received > MAX_PACKAGE_BYTES {
+                return Err(ApiError::Decode("the package is too large".into()));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk).map_err(io)?;
+            progress(received);
+        }
+        file.sync_all().map_err(io)?;
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !digest.eq_ignore_ascii_case(expected) {
+            return Err(ApiError::Decode(format!(
+                "checksum mismatch for {}",
+                asset.name
+            )));
+        }
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
 }
 
 /// `MAJOR.MINOR.PATCH[-PRE]`, ordered like SemVer, except that pre-release
@@ -230,6 +407,7 @@ mod tests {
             html_url: format!("https://example.invalid/{tag}"),
             prerelease,
             draft: false,
+            assets: Vec::new(),
         }
     }
 
@@ -249,5 +427,26 @@ mod tests {
         // A stable build ignores pre-releases unless asked.
         assert!(pick_newer(list(), "0.0.9", false).is_none());
         assert_eq!(pick_newer(list(), "0.0.9", true).unwrap().tag, "v0.1.0-m5");
+    }
+
+    #[test]
+    fn parses_checksums() {
+        let a = "a".repeat(64);
+        let text = format!(
+            "{a}  lisekmovie-0.2.0-linux-x86_64.tar.gz\n{}  *SETUP.msi\nbad line\n",
+            "B".repeat(64)
+        );
+        let sums = parse_checksums(&text);
+        assert_eq!(sums["lisekmovie-0.2.0-linux-x86_64.tar.gz"], a);
+        assert_eq!(sums["SETUP.msi"], "b".repeat(64));
+        assert_eq!(sums.len(), 2);
+    }
+
+    #[test]
+    fn only_secure_or_local_urls() {
+        assert!(allowed_url("https://github.com/x"));
+        assert!(allowed_url("http://127.0.0.1:8099/x"));
+        assert!(!allowed_url("http://example.com/x"));
+        assert!(!allowed_url("file:///etc/passwd"));
     }
 }

@@ -85,8 +85,11 @@ pub struct Settings {
     /// Player volume, 0-100, kept between videos.
     pub volume: f32,
     pub renderer: RendererChoice,
-    /// Look for a new version at start.
+    /// Look for a new version at start (and every few hours).
     pub check_updates: bool,
+    /// Download and install a new version found by the check; it goes in
+    /// place when the app closes.
+    pub auto_update: bool,
     /// Text size of the e-book reader, in points.
     pub reader_font_size: f32,
 }
@@ -106,6 +109,7 @@ impl Default for Settings {
             volume: 100.0,
             renderer: RendererChoice::Auto,
             check_updates: true,
+            auto_update: true,
             reader_font_size: 19.0,
         }
     }
