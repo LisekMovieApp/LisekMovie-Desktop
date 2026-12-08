@@ -79,18 +79,25 @@ impl fmt::Debug for MpvLibrary {
 
 impl MpvLibrary {
     /// Loads libmpv, trying `candidates` in order and returning the first that
-    /// works. On failure the error of the first candidate is returned, because
-    /// that is the bundled copy users are expected to have.
+    /// works. On failure the error of the first candidate file that exists is
+    /// returned (the bundled copy and why it did not load, e.g. a missing
+    /// system library), else the error of the first candidate.
     pub fn load_first(candidates: &[PathBuf]) -> Result<Self, LoadError> {
         let mut first_error = None;
+        let mut existing_error = None;
         for candidate in candidates {
             match Self::load(candidate) {
                 Ok(library) => return Ok(library),
                 Err(error) => {
-                    first_error.get_or_insert(error);
+                    if candidate.is_absolute() && candidate.exists() && existing_error.is_none() {
+                        existing_error = Some(error);
+                    } else {
+                        first_error.get_or_insert(error);
+                    }
                 }
             }
         }
+        let first_error = existing_error.or(first_error);
         Err(first_error.unwrap_or_else(|| LoadError::Load {
             library: LIBRARY_NAME.to_owned(),
             detail: "no candidate paths".to_owned(),
