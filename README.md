@@ -5,14 +5,14 @@ self-hosted media server, for Linux, Windows and macOS. Written in Rust with
 [Iced](https://iced.rs); video through libmpv. Add your servers, pick one, sign in,
 watch and listen.
 
-> **Status:** 0.2.0: films, series, music, audiobooks and e-books of a LisekMovie
+> **Status:** 0.2.1: films, series, music, audiobooks and e-books of a LisekMovie
 > server, with a libmpv player, a built-in reader and system media keys.
 
 ## Download and run
 
 Ready-to-run packages are published on
 [GitHub Releases](https://github.com/LisekMovieApp/LisekMovie-Desktop/releases) from
-version 0.1.0 on, each with a SHA-256 checksum. Nothing else has to be installed.
+version 0.2.0 on, each with a SHA-256 checksum. Nothing else has to be installed.
 
 | System | Package | How to run |
 |---|---|---|
@@ -63,8 +63,8 @@ Homebrew's `mpv`. Bundled LGPL builds for both come from
 `.github/workflows/build-libmpv.yml` (ADR-002).
 
 Without a LisekMovie server at hand, `tools/mock_server.py --video <file>` serves one film
-and one series with that file, plus a small music library with generated tones (sign
-in with password `test`).
+and one series with that file, a small music library with generated tones, an audiobook,
+an EPUB, a text book and a comic (sign in with password `test`).
 
 Packages: `scripts/package-windows.ps1` and `package-windows-msi.ps1` (Windows),
 `scripts/package-linux.sh` (.deb, AppImage, tar.gz), `scripts/package-macos.sh` (.dmg).
@@ -96,12 +96,16 @@ scripts/              dependency fetching and packaging
 - [UI parity with the web panel](docs/UI_PARITY.md)
 - [ADR-001: UI framework](docs/ADR-001-ui-framework.md)
 - [ADR-002: shipping libmpv](docs/ADR-002-libmpv-distribution.md)
+- [ADR-003: video output](docs/ADR-003-video-output.md)
+- [Performance notes](docs/PERF.md)
+- [Release notes](docs/releases/)
 - [Server change proposals](proposals/SERVER_TODO.md)
 
 ## Privacy
 
-The client connects only to the servers you add. No telemetry, analytics, external fonts
-or images.
+The client connects only to the servers you add and, unless turned off in the settings,
+to GitHub Releases to look for updates (no data about you or your servers is sent). No
+telemetry, analytics, external fonts or images.
 
 ## Contributing
 
