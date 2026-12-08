@@ -105,6 +105,72 @@ def tone(freq, seconds=6, rate=22050):
 
 WAVS = {}
 
+# ---- books (M7) ---------------------------------------------------------------
+AB_FILES = [
+    {"id": "abf-1", "position": 0, "offset_seconds": 0.0, "duration_seconds": 40.0, "codec": "pcm_s16le", "name": "01 Wstęp.wav", "native": True},
+    {"id": "abf-2", "position": 1, "offset_seconds": 40.0, "duration_seconds": 40.0, "codec": "pcm_s16le", "name": "02 Las.wav", "native": False},
+]
+AUDIOBOOK = {"id": "ab-1", "library_id": "lib-audio", "title": "Opowieści z lisiej nory", "author": "Anna Testowa",
+             "narrator": "Jan Lektor", "series": "Lisie historie", "series_index": 1.0, "year": 2025, "genre": "Baśń",
+             "description": "Krótki audiobook testowy: dwa pliki, trzy rozdziały.", "duration_seconds": 80.0,
+             "file_count": 2, "has_cover": True, "custom_cover": False, "chapters_locked": False, "finished": False,
+             "position_seconds": None, "speed": None, "created_at": "2026-12-01T10:00:00Z", "locked_fields": []}
+AB_CHAPTERS = [{"title": "Wstęp", "start_seconds": 0.0}, {"title": "Nocna wędrówka", "start_seconds": 25.0},
+               {"title": "Powrót do nory", "start_seconds": 55.0}]
+AB_BOOKMARKS = []
+EBOOKS = {
+    "eb-1": {"id": "eb-1", "library_id": "lib-books", "title": "Lisek i gwiazdy", "author": "Anna Testowa", "year": 2024,
+             "description": "E-book testowy w EPUB: trzy rozdziały, spis treści i obrazek.", "formats": ["epub", "pdf"]},
+    "eb-2": {"id": "eb-2", "library_id": "lib-books", "title": "Notatki z lasu", "author": "Jan Lektor", "year": 2023,
+             "description": "Zwykły plik tekstowy.", "formats": ["txt"]},
+    "eb-3": {"id": "eb-3", "library_id": "lib-books", "title": "Lisek: komiks", "author": "Anna Testowa", "year": 2026,
+             "description": "Komiks CBZ: strony jako obrazki.", "formats": ["cbz"]},
+}
+for _b in EBOOKS.values():
+    _b.update({"right_to_left": False, "has_cover": True, "custom_cover": False, "finished": False, "fraction": None,
+               "created_at": "2026-12-01T10:00:00Z", "locked_fields": [], "series": None, "default_file_id": None})
+EB_FILES = {
+    "eb-1": [{"id": "ebf-1", "format": "epub", "file_size": 0, "page_count": None, "name": "Lisek i gwiazdy.epub", "reader": "epub", "convertible": False},
+             {"id": "ebf-1p", "format": "pdf", "file_size": 0, "page_count": 3, "name": "Lisek i gwiazdy.pdf", "reader": "pdf", "convertible": False}],
+    "eb-2": [{"id": "ebf-2", "format": "txt", "file_size": 0, "page_count": None, "name": "Notatki z lasu.txt", "reader": "text", "convertible": False}],
+    "eb-3": [{"id": "ebf-3", "format": "cbz", "file_size": 0, "page_count": 4, "name": "Lisek.cbz", "reader": "comic", "convertible": False}],
+}
+EB_PROGRESS = {}
+CHAPTER_TEXT = [
+    ("Rozdział 1. Noc nad polaną", ["Lisek obudził się, kiedy księżyc stał już wysoko nad lasem. W norze było ciepło, ale coś ciągnęło go na zewnątrz: zapach mokrej trawy i cichy szum drzew.",
+     "Wyszedł ostrożnie, stawiając łapy tak, żeby nie nadepnąć na suche gałązki. Las nocą wyglądał zupełnie inaczej niż w dzień. Cienie były dłuższe, a każdy dźwięk wydawał się bliższy.",
+     "Na polanie zatrzymał się i spojrzał w niebo. Gwiazd było tyle, że nie dało się ich policzyć. Jedna z nich mrugała, jakby chciała coś powiedzieć."]),
+    ("Rozdział 2. Sowa", ["— Nie śpisz? — zapytała sowa z gałęzi starego dębu.", "Lisek pokręcił głową. — Chcę wiedzieć, dokąd prowadzi ta gwiazda.",
+     "Sowa zamyśliła się na długą chwilę. — Gwiazdy niczego nie prowadzą — powiedziała wreszcie. — Ale ten, kto na nie patrzy, zawsze znajdzie drogę do domu."] * 4),
+    ("Rozdział 3. Powrót", ["Nad ranem lisek wrócił do nory. Był zmęczony, ale szczęśliwy. Wiedział już, że las nocą nie jest straszny, tylko inny.",
+     "Zasypiając, pomyślał o sowie i o gwieździe. Postanowił, że następnej nocy znów wyjdzie na polanę."] * 6),
+]
+
+
+def make_epub(cover):
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        items = "".join(f'<item id="c{i}" href="text/c{i}.xhtml" media-type="application/xhtml+xml"/>' for i in range(len(CHAPTER_TEXT)))
+        spine = "".join(f'<itemref idref="c{i}"/>' for i in range(len(CHAPTER_TEXT)))
+        z.writestr("OEBPS/content.opf", f'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Lisek i gwiazdy</dc:title></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="img" href="img/cover.jpg" media-type="image/jpeg"/>{items}</manifest><spine>{spine}</spine></package>')
+        nav = "".join(f'<li><a href="text/c{i}.xhtml">{t}</a></li>' for i, (t, _) in enumerate(CHAPTER_TEXT))
+        z.writestr("OEBPS/nav.xhtml", f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>{nav}</ol></nav></body></html>')
+        for i, (title, paras) in enumerate(CHAPTER_TEXT):
+            body = "".join(f"<p>{p}</p>" for p in paras)
+            img = '<p><img src="../img/cover.jpg" alt="Lisek"/></p>' if i == 0 else ""
+            z.writestr(f"OEBPS/text/c{i}.xhtml", f'<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{title}</title><style>p{{}}</style></head><body><h1>{title}</h1>{img}{body}</body></html>')
+        if cover:
+            z.writestr("OEBPS/img/cover.jpg", cover)
+    return out.getvalue()
+
+
+TEXT_BOOK = "NOTATKI Z LASU\n\n" + "\n\n".join(
+    f"Dzień {d}. Rano mgła leżała nisko nad łąką. Widziałem ślady saren przy strumieniu i słyszałem dzięcioła. " * 3 for d in range(1, 30))
+
 
 def flags(item_id):
     return FLAGS.setdefault(item_id, {"watched": False, "favorite": False})
@@ -180,7 +246,11 @@ class Handler(BaseHTTPRequestHandler):
                                    "artists": [], "albums": [], "tracks": [], "audiobooks": [], "ebooks": []})
         if path == "/api/libraries":
             return self.send_json([{"id": "lib-1", "name": "Filmy", "library_type": "movies"},
-                                   {"id": "lib-music", "name": "Muzyka", "library_type": "music"}])
+                                   {"id": "lib-music", "name": "Muzyka", "library_type": "music"},
+                                   {"id": "lib-audio", "name": "Audiobooki", "library_type": "audiobooks"},
+                                   {"id": "lib-books", "name": "Książki", "library_type": "ebooks"}])
+        if self.books_get(path, query):
+            return
         if path == "/api/people/p-1":
             return self.send_json(PERSON)
         if path == "/api/people/p-1/image":
@@ -247,6 +317,13 @@ class Handler(BaseHTTPRequestHandler):
                 "audio_tracks": [{"index": 1, "is_default": True, "language": "pol", "title": "Lektor"}, {"index": 2, "is_default": False, "language": "eng"}],
                 "subtitle_tracks": [{"id": "s3", "kind": "text", "forced": False, "is_default": False, "external": False, "language": "pol"}],
             })
+        if path == "/api/audiobooks/books/ab-1/bookmarks":
+            body = self.body()
+            mark = {"id": str(uuid.uuid4()), "position_seconds": body.get("position_seconds", 0.0),
+                    "note": body.get("note"), "created_at": "2026-12-08T10:00:00Z"}
+            AB_BOOKMARKS.append(mark)
+            sys.stderr.write("mock: bookmark " + json.dumps(mark) + "\n")
+            return self.send_json(mark, 201)
         if path == "/api/activity/heartbeat":
             sys.stderr.write("mock: music " + json.dumps(self.body()) + "\n")
             return self.no_content()
@@ -284,6 +361,23 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("mock: season state " + json.dumps(body) + "\n")
             for e in EPISODES:
                 flags(e["id"])["watched"] = bool(body.get("watched"))
+            return self.no_content()
+        if path == "/api/audiobooks/books/ab-1/progress":
+            body = self.body()
+            sys.stderr.write("mock: audiobook progress " + json.dumps(body) + "\n")
+            AUDIOBOOK["position_seconds"] = body.get("position_seconds")
+            if body.get("speed") is not None:
+                AUDIOBOOK["speed"] = body["speed"]
+            if body.get("finished") is not None:
+                AUDIOBOOK["finished"] = body["finished"]
+            return self.no_content()
+        m = re.fullmatch(r"/api/ebooks/books/(eb-\d)/progress", path)
+        if m and m.group(1) in EBOOKS:
+            body = self.body()
+            sys.stderr.write("mock: ebook progress " + m.group(1) + " " + json.dumps(body) + "\n")
+            EB_PROGRESS[m.group(1)] = {"file_id": body.get("file_id"), "locator": body.get("locator", ""),
+                                       "fraction": body.get("fraction", 0.0), "finished": bool(body.get("finished")),
+                                       "updated_at": "2026-12-08T10:00:00Z"}
             return self.no_content()
         m = re.fullmatch(r"/api/music/tracks/([^/]+)/like", path)
         if m and m.group(1) in TRACK_BY_ID:
@@ -368,9 +462,113 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def books_get(self, path, query):
+        """Audiobook and e-book routes; returns True when it answered."""
+        params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+        if path == "/api/audiobooks/lib-audio/books":
+            q = params.get("q", "").lower()
+            self.send_json([AUDIOBOOK] if q in AUDIOBOOK["title"].lower() else [])
+            return True
+        if path == "/api/audiobooks/continue":
+            pos = AUDIOBOOK["position_seconds"]
+            self.send_json([AUDIOBOOK] if pos and not AUDIOBOOK["finished"] else [])
+            return True
+        if path == "/api/audiobooks/books/ab-1":
+            self.send_json({"book": AUDIOBOOK, "files": AB_FILES, "chapters": AB_CHAPTERS, "bookmarks": AB_BOOKMARKS})
+            return True
+        if path == "/api/audiobooks/books/ab-1/cover":
+            self.image("ab-1.jpg", "al-1.jpg")
+            return True
+        m = re.fullmatch(r"/api/audiobooks/files/(abf-[12])/stream", path)
+        if m:
+            index = 1 if m.group(1) == "abf-1" else 2
+            data = WAVS.setdefault(m.group(1), tone(330 if index == 1 else 262, seconds=40))
+            start = float(params.get("start", "0") or 0)
+            sys.stderr.write(f"mock: audiobook stream {m.group(1)} start={start}\n")
+            if start > 0:
+                skip = int(start * 22050) * 2
+                frames = data[44 + skip:]
+                import struct
+                data = data[:4] + struct.pack("<I", 36 + len(frames)) + data[8:40] + struct.pack("<I", len(frames)) + frames
+            self.bytes_body(data, "audio/wav")
+            return True
+        if path == "/api/ebooks/lib-books/books":
+            q = params.get("q", "").lower()
+            self.send_json([self.ebook_row(b) for b in EBOOKS.values() if q in b["title"].lower()])
+            return True
+        if path == "/api/ebooks/continue":
+            self.send_json([self.ebook_row(EBOOKS[k]) for k, p in EB_PROGRESS.items() if 0 < p["fraction"] < 1])
+            return True
+        m = re.fullmatch(r"/api/ebooks/books/(eb-\d)(/cover)?", path)
+        if m and m.group(1) in EBOOKS:
+            if m.group(2):
+                self.image(f"{m.group(1)}.jpg", "poster.jpg")
+            else:
+                self.send_json({"book": self.ebook_row(EBOOKS[m.group(1)]), "files": EB_FILES[m.group(1)],
+                                "annotations": [], "progress": EB_PROGRESS.get(m.group(1))})
+            return True
+        m = re.fullmatch(r"/api/ebooks/files/(ebf-[0-9p]+)/(content|download|pages|page/\d+)", path)
+        if m:
+            fid, what = m.group(1), m.group(2)
+            if fid == "ebf-1" and what in ("content", "download"):
+                cover = open(os.path.join(self.images, "poster.jpg"), "rb").read() if os.path.exists(os.path.join(self.images, "eb-1.jpg")) else b""
+                self.bytes_body(make_epub(cover), "application/epub+zip")
+            elif fid == "ebf-1p":
+                self.bytes_body(b"%PDF-1.4\n% mock\n", "application/pdf")
+            elif fid == "ebf-2" and what in ("content", "download"):
+                self.bytes_body(TEXT_BOOK.encode(), "text/plain; charset=utf-8")
+            elif fid == "ebf-3" and what == "pages":
+                self.send_json({"pages": len(self.comic_pages()), "right_to_left": False})
+            elif fid == "ebf-3" and what.startswith("page/"):
+                pages = self.comic_pages()
+                n = int(what.split("/")[1])
+                if n >= len(pages):
+                    self.error(404, "not_found")
+                else:
+                    self.file(pages[n], "image/jpeg")
+            else:
+                self.error(404, "not_found")
+            return True
+        return False
+
+    def comic_pages(self):
+        names = sorted(n for n in os.listdir(self.images) if n.endswith(".jpg") and ("backdrop" in n or n.startswith("chapter")))
+        return [os.path.join(self.images, n) for n in names][:6]
+
+    def ebook_row(self, book):
+        p = EB_PROGRESS.get(book["id"])
+        return {**book, "fraction": p["fraction"] if p else None, "finished": bool(p and p.get("finished"))}
+
+    def bytes_body(self, data, content_type):
+        """Answers with `data`, honouring a single Range."""
+        size = len(data)
+        start, end = 0, size - 1
+        ranged = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+        if ranged and ranged.group(1):
+            start = min(int(ranged.group(1)), size)
+            if ranged.group(2):
+                end = min(int(ranged.group(2)), size - 1)
+        self.send_response(206 if ranged else 200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(max(end - start + 1, 0)))
+        if ranged:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            self.wfile.write(data[start:end + 1])
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_DELETE(self):
         if not self.authed():
             return
+        m = re.fullmatch(r"/api/audiobooks/bookmarks/([^/]+)", self.path)
+        if m:
+            before = len(AB_BOOKMARKS)
+            AB_BOOKMARKS[:] = [b for b in AB_BOOKMARKS if b["id"] != m.group(1)]
+            sys.stderr.write(f"mock: bookmark deleted {m.group(1)}\n")
+            return self.no_content() if len(AB_BOOKMARKS) < before else self.error(404, "not_found")
         m = re.fullmatch(r"/api/playback/([^/]+)", self.path)
         if m and SESSIONS.pop(m.group(1), None):
             self.send_response(204)
