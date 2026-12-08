@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -42,18 +43,18 @@ def card(id_, title, item_type, **extra):
         "item_type": item_type,
         "year": 2026,
         "overview": f"{title}: testowy opis.",
-        "poster_url": "/img/poster.jpg",
-        "backdrop_url": "/img/backdrop.jpg",
+        "poster_url": f"/img/{id_}-poster.jpg",
+        "backdrop_url": f"/img/{id_}-backdrop.jpg",
         "logo_url": "",
     }
     base.update(extra)
     return base
 
 
-FILM = card("film-1", "Lisek testowy", "movie")
-SERIES = card("series-1", "Serial testowy", "series")
+FILM = card("film-1", "Lisek: nocna wyprawa", "movie", overview="Młody lis wyrusza nocą przez las, żeby odnaleźć drogę do domu.")
+SERIES = card("series-1", "Leśne opowieści", "series", overview="Krótkie historie mieszkańców starego lasu.")
 EPISODES = [
-    card(f"ep-{n}", "Serial testowy", "episode", season=1, episode=n) for n in (1, 2)
+    card(f"ep-{n}", "Leśne opowieści", "episode", season=1, episode=n) for n in (1, 2)
 ]
 ITEMS = {i["id"]: i for i in [FILM, SERIES, *EPISODES]}
 SESSIONS = {}
@@ -66,7 +67,7 @@ PERSON = {
     "filmography": [{"item": FILM, "roles": ["Actor"], "character": "Lisica"},
                     {"item": SERIES, "roles": ["Actor"], "character": "Narratorka"}],
 }
-CHAPTERS = [{"index": i, "start_seconds": i * 15.0, "title": t, "image_url": "/img/backdrop.jpg"}
+CHAPTERS = [{"index": i, "start_seconds": i * 15.0, "title": t, "image_url": f"/img/chapter-{i}.jpg"}
             for i, t in enumerate(["Początek", "Las", "Pościg", "Finał"])]
 
 # -- music ------------------------------------------------------------------
@@ -150,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/system/info":
             return self.send_json({"server_id": "mock-server", "server_name": "Mock", "product": "lisekmovie", "api_version": 1})
         if path.startswith("/img/"):
-            return self.file(os.path.join(self.images, os.path.basename(path)), "image/jpeg")
+            return self.image(os.path.basename(path))
         m = re.fullmatch(r"/api/playback/([^/]+)/stream", path)
         if m:
             if f"ticket={TICKET}" not in query or m.group(1) not in SESSIONS:
@@ -169,13 +170,21 @@ class Handler(BaseHTTPRequestHandler):
                  "duration_seconds": 60.0, "watched": flags(k)["watched"], "favorite": flags(k)["favorite"]}
                 for k in ids
             ])
+        if path == "/api/search":
+            q = urllib.parse.parse_qs(query).get("q", [""])[0].lower()
+            hit = lambda i: q in i["title"].lower()
+            return self.send_json({"query": q, "movies": [i for i in [FILM] if hit(i)], "series": [i for i in [SERIES] if hit(i)],
+                                   "episodes": [], "collections": [],
+                                   "people": [{"person_id": "p-1", "name": "Anna Testowa", "role": "actor", "character": "Lisica", "image_url": "/img/p-1.jpg"}]
+                                   if q in "anna testowa lisica" else [],
+                                   "artists": [], "albums": [], "tracks": [], "audiobooks": [], "ebooks": []})
         if path == "/api/libraries":
             return self.send_json([{"id": "lib-1", "name": "Filmy", "library_type": "movies"},
                                    {"id": "lib-music", "name": "Muzyka", "library_type": "music"}])
         if path == "/api/people/p-1":
             return self.send_json(PERSON)
         if path == "/api/people/p-1/image":
-            return self.file(os.path.join(self.images, "poster.jpg"), "image/jpeg")
+            return self.image("p-1.jpg")
         if self.music_get(path, query):
             return
         m = re.fullmatch(r"/api/media/([^/]+)(/[a-z-]+)?", path)
@@ -191,7 +200,8 @@ class Handler(BaseHTTPRequestHandler):
             if sub == "/state":
                 return self.send_json(flags(item["id"]))
             if sub in ("/poster", "/backdrop", "/thumb"):
-                return self.file(os.path.join(self.images, "poster.jpg" if sub == "/poster" else "backdrop.jpg"), "image/jpeg")
+                kind = sub[1:].replace("thumb", "backdrop")
+                return self.image(f"{item['id']}-{kind}.jpg", f"{kind}.jpg")
             if sub == "/collection":
                 return self.send_json(None)
             if sub == "/season-cards":
@@ -199,12 +209,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"items": cards})
             if sub == "/next":
                 if item["id"] == "ep-1":
-                    return self.send_json({"id": "ep-2", "title": "Serial testowy", "season": 1, "episode": 2, "poster_url": "/img/poster.jpg", "backdrop_url": "/img/backdrop.jpg"})
+                    return self.send_json({"id": "ep-2", "title": "Leśne opowieści", "season": 1, "episode": 2, "poster_url": "/img/poster.jpg", "backdrop_url": "/img/backdrop.jpg"})
                 return self.error(404, "no_next")
         m = re.fullmatch(r"/api/media/series-1/seasons/1/episodes", path)
         if m:
             return self.send_json({"season": 1, "name": "Sezon 1", "poster_url": "/img/poster.jpg", "episodes": [
-                {"id": e["id"], "episode": e["episode"], "title": f"Odcinek {e['episode']}", "thumb_url": "/img/backdrop.jpg", "runtime_minutes": 1, "position_seconds": RESUME.get(e["id"], 0)}
+                {"id": e["id"], "episode": e["episode"], "title": f"Odcinek {e['episode']}", "thumb_url": f"/img/{e['id']}-backdrop.jpg", "runtime_minutes": 1, "position_seconds": RESUME.get(e["id"], 0)}
                 for e in EPISODES
             ]})
         return self.error(404, "not_found")
@@ -281,6 +291,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.no_content()
         return self.error(404, "not_found")
 
+    def image(self, name, fallback="poster.jpg"):
+        """An image from --images; `<id>-poster.jpg` and friends fall back to the shared one."""
+        path = os.path.join(self.images, name)
+        if not os.path.exists(path):
+            path = os.path.join(self.images, fallback)
+        return self.file(path, "image/jpeg")
+
     def no_content(self):
         self.send_response(204)
         self.end_headers()
@@ -307,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
             if album is None:
                 self.error(404, "not_found")
             elif m.group(2):
-                self.file(os.path.join(self.images, "poster.jpg"), "image/jpeg")
+                self.image(f"{album['id']}.jpg")
             else:
                 self.send_json({"album": album, "tracks": [t for t in TRACKS if t["album_id"] == album["id"]]})
             return True

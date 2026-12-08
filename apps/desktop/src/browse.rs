@@ -869,7 +869,14 @@ impl Browser {
                     return Task::none();
                 }
                 let extras = *extras;
-                if extras.details.is_some() {
+                let mut paths: Vec<(String, Shape)> = Vec::new();
+                if let Some(details) = &extras.details {
+                    paths.extend(
+                        details
+                            .chapters
+                            .iter()
+                            .map(|c| (c.image_url.clone(), Shape::Wide)),
+                    );
                     state.details = extras.details;
                 }
                 if !extras.people.is_empty() {
@@ -878,7 +885,6 @@ impl Browser {
                 if extras.flags.is_some() {
                     state.flags = extras.flags;
                 }
-                let mut paths: Vec<(String, Shape)> = Vec::new();
                 let mut task = Task::none();
                 if let Some(collection) = extras.collection {
                     paths.extend(
