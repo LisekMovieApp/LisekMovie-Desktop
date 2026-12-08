@@ -56,12 +56,31 @@ struct Upstream {
     http: reqwest::Client,
     server: ServerAddress,
     secret: String,
+    /// Session header added to every upstream request (music streams), so
+    /// the token never reaches the media engine.
+    session: Option<reqwest::header::HeaderValue>,
 }
 
 impl StreamProxy {
     /// Starts a proxy for `client`'s server. Must be called inside a Tokio
     /// runtime.
     pub async fn start(client: &ApiClient) -> Result<Self, ApiError> {
+        Self::start_inner(client, None).await
+    }
+
+    /// Like [`StreamProxy::start`], but every upstream request also carries
+    /// the client's session header. For streams that take the session
+    /// rather than a ticket (music). Also worth it for plain `http`
+    /// servers: the token stays out of the player's URLs and logs.
+    pub async fn start_with_session(client: &ApiClient) -> Result<Self, ApiError> {
+        let session = client.session_header()?;
+        Self::start_inner(client, Some(session)).await
+    }
+
+    async fn start_inner(
+        client: &ApiClient,
+        session: Option<reqwest::header::HeaderValue>,
+    ) -> Result<Self, ApiError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| ApiError::Setup(format!("stream proxy: {e}")))?;
@@ -73,6 +92,7 @@ impl StreamProxy {
             http: client.streaming_http()?,
             server: client.address().clone(),
             secret: secret.clone(),
+            session,
         });
         let task = tokio::spawn(async move {
             loop {
@@ -132,6 +152,9 @@ async fn serve(mut stream: TcpStream, upstream: &Upstream) -> std::io::Result<()
         reqwest::Method::GET
     };
     let mut builder = upstream.http.request(method, url);
+    if let Some(session) = &upstream.session {
+        builder = builder.header(reqwest::header::AUTHORIZATION, session.clone());
+    }
     if let Some(range) = request.range {
         builder = builder.header(reqwest::header::RANGE, range);
     }

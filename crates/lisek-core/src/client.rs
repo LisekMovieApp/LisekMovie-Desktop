@@ -11,13 +11,18 @@ use serde::de::DeserializeOwned;
 
 use crate::address::ServerAddress;
 use crate::browse::{
-    Collection, Credit, HomeFeed, ImageResponse, ItemDetails, LettersResponse, Library,
-    LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, MediaItem, PeopleResponse, RowResponse,
-    SearchResults, SeasonCard, SeasonCardsResponse, SeasonPage, WatchState,
+    Collection, Credit, FlagsUpdate, HomeFeed, ImageResponse, ItemDetails, ItemFlags,
+    LettersResponse, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, MediaItem,
+    PeopleResponse, Person, RowResponse, SearchResults, SeasonCard, SeasonCardsResponse,
+    SeasonPage, WatchState,
 };
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
 use crate::models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
+use crate::music::{
+    Album, AlbumDetail, Artist, ArtistDetail, Genre, Lyrics, MusicHeartbeat, MusicQuery, Playlist,
+    PlaylistDetail, Track,
+};
 use crate::playback::{NextEpisode, PlaybackProgress, ProgressAck, StartRequest, StartResponse};
 use crate::tls::LisekVerifier;
 
@@ -337,6 +342,42 @@ impl ApiClient {
         .await
     }
 
+    /// `GET /api/media/{id}/state`: the viewer's watched/favourite flags.
+    pub async fn item_state(&self, id: &str) -> Result<ItemFlags, ApiError> {
+        let value: Option<ItemFlags> = self
+            .get_json(&format!("api/media/{}/state", segment(id)))
+            .await?;
+        Ok(value.unwrap_or_default())
+    }
+
+    /// `PUT /api/media/{id}/state`. For a series card this marks the series.
+    pub async fn set_item_state(&self, id: &str, update: FlagsUpdate) -> Result<(), ApiError> {
+        let path = format!("api/media/{}/state", segment(id));
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::PUT, &path)?.json(&update))
+            .await?;
+        Ok(())
+    }
+
+    /// `PUT /api/media/{id}/seasons/{n}/state`: every episode of a season.
+    pub async fn set_season_state(
+        &self,
+        series_id: &str,
+        season: i32,
+        update: FlagsUpdate,
+    ) -> Result<(), ApiError> {
+        let path = format!("api/media/{}/seasons/{season}/state", segment(series_id));
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::PUT, &path)?.json(&update))
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /api/people/{id}`.
+    pub async fn person(&self, id: &str) -> Result<Person, ApiError> {
+        self.get_json(&format!("api/people/{}", segment(id))).await
+    }
+
     /// `GET /api/search?q=&limit=`. The query must have 2 to 100 characters.
     pub async fn search(&self, query: &str, limit: u32) -> Result<SearchResults, ApiError> {
         let query = query.trim();
@@ -397,6 +438,162 @@ impl ApiClient {
             etag,
             last_modified,
         })
+    }
+
+    // ---- music --------------------------------------------------------------
+
+    /// `GET /api/music/{library}/albums`.
+    pub async fn music_albums(
+        &self,
+        library_id: &str,
+        query: &MusicQuery,
+    ) -> Result<Vec<Album>, ApiError> {
+        self.music_list(library_id, "albums", query).await
+    }
+
+    /// `GET /api/music/{library}/artists`.
+    pub async fn music_artists(
+        &self,
+        library_id: &str,
+        query: &MusicQuery,
+    ) -> Result<Vec<Artist>, ApiError> {
+        self.music_list(library_id, "artists", query).await
+    }
+
+    /// `GET /api/music/{library}/tracks`.
+    pub async fn music_tracks(
+        &self,
+        library_id: &str,
+        query: &MusicQuery,
+    ) -> Result<Vec<Track>, ApiError> {
+        self.music_list(library_id, "tracks", query).await
+    }
+
+    /// `GET /api/music/{library}/genres`.
+    pub async fn music_genres(&self, library_id: &str) -> Result<Vec<Genre>, ApiError> {
+        self.get_json(&format!("api/music/{}/genres", segment(library_id)))
+            .await
+    }
+
+    async fn music_list<T: DeserializeOwned>(
+        &self,
+        library_id: &str,
+        kind: &str,
+        query: &MusicQuery,
+    ) -> Result<Vec<T>, ApiError> {
+        let params = music_params(query);
+        let mut path = format!("api/music/{}/{kind}", segment(library_id));
+        if !params.is_empty() {
+            path.push('?');
+            path.push_str(&params);
+        }
+        self.get_json(&path).await
+    }
+
+    /// `GET /api/music/albums/{id}`.
+    pub async fn album(&self, id: &str) -> Result<AlbumDetail, ApiError> {
+        self.get_json(&format!("api/music/albums/{}", segment(id)))
+            .await
+    }
+
+    /// `GET /api/music/artists/{id}`.
+    pub async fn artist(&self, id: &str) -> Result<ArtistDetail, ApiError> {
+        self.get_json(&format!("api/music/artists/{}", segment(id)))
+            .await
+    }
+
+    /// `GET /api/music/liked`: the viewer's liked tracks.
+    pub async fn liked_tracks(&self) -> Result<Vec<Track>, ApiError> {
+        self.get_json("api/music/liked").await
+    }
+
+    /// `PUT /api/music/tracks/{id}/like`.
+    pub async fn like_track(&self, id: &str, liked: bool) -> Result<(), ApiError> {
+        let path = format!("api/music/tracks/{}/like", segment(id));
+        let body = serde_json::json!({ "liked": liked });
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::PUT, &path)?.json(&body))
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /api/music/tracks/{id}/lyrics`; `None` when the track has none.
+    pub async fn lyrics(&self, id: &str) -> Result<Option<Lyrics>, ApiError> {
+        let path = format!("api/music/tracks/{}/lyrics", segment(id));
+        match self.get_json::<Option<Lyrics>>(&path).await {
+            Ok(lyrics) => Ok(lyrics.filter(|l| !l.text.trim().is_empty())),
+            Err(e) if e.status() == Some(404) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/music/playlists`.
+    pub async fn playlists(&self) -> Result<Vec<Playlist>, ApiError> {
+        self.get_json("api/music/playlists").await
+    }
+
+    /// `GET /api/music/playlists/{id}`.
+    pub async fn playlist(&self, id: &str) -> Result<PlaylistDetail, ApiError> {
+        self.get_json(&format!("api/music/playlists/{}", segment(id)))
+            .await
+    }
+
+    /// `POST /api/music/playlists`: a new playlist; returns its id.
+    pub async fn create_playlist(
+        &self,
+        name: &str,
+        track_ids: &[String],
+    ) -> Result<String, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Created {
+            id: String,
+        }
+        let body = serde_json::json!({ "name": name, "track_ids": track_ids });
+        let created: Created = self
+            .send(
+                self.authed(Method::POST, "api/music/playlists")?
+                    .json(&body),
+            )
+            .await?;
+        Ok(created.id)
+    }
+
+    /// `POST /api/music/playlists/{id}/tracks`: appends tracks.
+    pub async fn add_to_playlist(&self, id: &str, track_ids: &[String]) -> Result<(), ApiError> {
+        let path = format!("api/music/playlists/{}/tracks", segment(id));
+        let body = serde_json::json!({ "track_ids": track_ids });
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::POST, &path)?.json(&body))
+            .await?;
+        Ok(())
+    }
+
+    /// `DELETE /api/music/playlists/{id}`.
+    pub async fn delete_playlist(&self, id: &str) -> Result<(), ApiError> {
+        let path = format!("api/music/playlists/{}", segment(id));
+        let _: Option<serde_json::Value> = self.send(self.authed(Method::DELETE, &path)?).await?;
+        Ok(())
+    }
+
+    /// `POST /api/activity/heartbeat`: what the audio player plays.
+    pub async fn music_heartbeat(&self, beat: &MusicHeartbeat) -> Result<(), ApiError> {
+        let _: Option<serde_json::Value> = self
+            .send(
+                self.authed(Method::POST, "api/activity/heartbeat")?
+                    .json(beat),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The `Authorization` header value of this session, for the stream
+    /// proxy. A credential: do not log it.
+    pub(crate) fn session_header(&self) -> Result<HeaderValue, ApiError> {
+        let token = self.token.as_ref().ok_or(ApiError::NotSignedIn)?;
+        let mut value = HeaderValue::from_str(&authorization(&self.info, token))
+            .map_err(|_| ApiError::Setup("token is not a valid header value".to_owned()))?;
+        value.set_sensitive(true);
+        Ok(value)
     }
 
     // ---- generic helpers -------------------------------------------------
@@ -469,10 +666,7 @@ impl ApiClient {
     }
 
     fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::NotSignedIn)?;
-        let mut value = HeaderValue::from_str(&authorization(&self.info, token))
-            .map_err(|_| ApiError::Setup("token is not a valid header value".to_owned()))?;
-        value.set_sensitive(true);
+        let value = self.session_header()?;
         Ok(self.request(method, path).header(AUTHORIZATION, value))
     }
 
@@ -524,6 +718,39 @@ fn library_params(query: &LibraryQuery) -> String {
         pairs.push(("q", q));
     }
     form(&pairs)
+}
+
+/// Query string of the music lists.
+fn music_params(query: &MusicQuery) -> String {
+    let limit = query.limit.map(|l| l.to_string());
+    let offset = query.offset.map(|o| o.to_string());
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if let Some(q) = text(&query.q) {
+        pairs.push(("q", q));
+    }
+    if let Some(artist) = text(&query.artist) {
+        pairs.push(("artist", artist));
+    }
+    if let Some(genre) = text(&query.genre) {
+        pairs.push(("genre", genre));
+    }
+    if let Some(sort) = text(&query.sort) {
+        pairs.push(("sort", sort));
+    }
+    if let Some(limit) = limit.as_deref() {
+        pairs.push(("limit", limit));
+    }
+    if let Some(offset) = offset.as_deref() {
+        pairs.push(("offset", offset));
+    }
+    if query.liked {
+        pairs.push(("liked", "true"));
+    }
+    form(&pairs)
+}
+
+fn text(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// `application/x-www-form-urlencoded` pairs. Kept out of `async` code: the

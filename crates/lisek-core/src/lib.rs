@@ -13,6 +13,7 @@ pub mod client;
 pub mod client_info;
 pub mod error;
 pub mod models;
+pub mod music;
 pub mod playback;
 pub mod secrets;
 pub mod server;
@@ -22,14 +23,18 @@ pub mod updates;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};
 pub use browse::{
-    Collection, Credit, Episode, HomeFeed, ImageResponse, ItemDetails, Library, LibraryLetter,
-    LibraryPage, LibraryQuery, LibraryRow, LibrarySort, MediaItem, SearchResults, SeasonCard,
-    SeasonPage, WatchState,
+    Chapter, Collection, Credit, Episode, FilmographyEntry, FlagsUpdate, HomeFeed, ImageResponse,
+    ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
+    LibrarySort, MediaItem, Person, SearchResults, SeasonCard, SeasonPage, WatchState,
 };
 pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use error::{ApiError, ErrorKind};
 pub use models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User};
+pub use music::{
+    Album, AlbumDetail, Artist, ArtistDetail, Genre, Lyrics, MusicHeartbeat, MusicQuery, Playlist,
+    PlaylistDetail, Track,
+};
 pub use playback::{
     AudioTrack, ClientCapabilities, NextEpisode, PlaybackMode, PlaybackProgress, ProgressAck,
     ProgressEvent, StartRequest, StartResponse, SubtitleTrack,

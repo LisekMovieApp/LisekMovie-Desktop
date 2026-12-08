@@ -373,6 +373,79 @@ pub struct Collection {
     pub items: Vec<MediaItem>,
 }
 
+/// A chapter of a film or episode (`ChapterResponse`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chapter {
+    pub index: u32,
+    pub start_seconds: f64,
+    /// The file's own name; `None` for numbered or generated chapters.
+    pub title: Option<String>,
+    pub image_url: String,
+}
+
+/// The viewer's flags of one item (`GET /api/media/{id}/state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemFlags {
+    pub watched: bool,
+    pub favorite: bool,
+}
+
+/// A change of flags (`FlagsRequest`): `None` leaves a flag as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FlagsUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watched: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
+}
+
+impl FlagsUpdate {
+    pub fn watched(value: bool) -> Self {
+        Self {
+            watched: Some(value),
+            favorite: None,
+        }
+    }
+
+    pub fn favorite(value: bool) -> Self {
+        Self {
+            watched: None,
+            favorite: Some(value),
+        }
+    }
+}
+
+/// `GET /api/people/{id}`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub biography: Option<String>,
+    pub birth_date: Option<String>,
+    pub death_date: Option<String>,
+    /// Age today, or at death.
+    pub age: Option<i32>,
+    pub birth_place: Option<String>,
+    pub image_url: Option<String>,
+    pub imdb_url: Option<String>,
+    pub tmdb_url: Option<String>,
+    /// Titles of this server crediting them, newest first.
+    pub filmography: Vec<FilmographyEntry>,
+}
+
+/// One title of a person's filmography.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilmographyEntry {
+    pub item: MediaItem,
+    /// `Actor`, `Director`, `Writer`.
+    pub roles: Vec<String>,
+    pub character: Option<String>,
+}
+
 /// An episode found by search.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]

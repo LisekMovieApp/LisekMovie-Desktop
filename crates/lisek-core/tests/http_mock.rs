@@ -368,3 +368,156 @@ async fn stream_proxy_forwards_range_and_hides_server() {
     let (head, _) = raw_get(&format!("{base}/api/playback/s1/stream?ticket=T"), None).await;
     assert!(head.starts_with("HTTP/1.1 404"), "{head}");
 }
+
+#[tokio::test]
+async fn stream_proxy_with_session_adds_header() {
+    use wiremock::matchers::header_regex;
+
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/music/tracks/t1/stream"))
+        .and(header_regex("authorization", "Token=\"tok\""))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"ok".to_vec()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let api = signed_in(&server);
+    // The plain proxy does not send the session.
+    let plain = lisek_core::StreamProxy::start(&api).await.unwrap();
+    let (head, _) = raw_get(&plain.local_url("/api/music/tracks/t1/stream"), None).await;
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+
+    let proxy = lisek_core::StreamProxy::start_with_session(&api)
+        .await
+        .unwrap();
+    let local = proxy.local_url("/api/music/tracks/t1/stream");
+    assert!(!local.contains("tok"));
+    let (head, body) = raw_get(&local, None).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, b"ok");
+}
+
+#[tokio::test]
+async fn item_state_and_person() {
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/m1/state"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"watched": true, "favorite": false, "position_seconds": 3})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/media/m1/state"))
+        .and(body_partial_json(json!({"favorite": true})))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/media/s1/seasons/2/state"))
+        .and(body_partial_json(json!({"watched": true})))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/people/p1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "p1", "name": "Ann Actor", "tmdb_url": "https://x", "age": 40,
+            "filmography": [{"item": {"id": "m1", "title": "Film", "item_type": "movie"},
+                             "roles": ["Actor"], "character": "Hero"}]
+        })))
+        .mount(&server)
+        .await;
+
+    let api = signed_in(&server);
+    let flags = api.item_state("m1").await.unwrap();
+    assert!(flags.watched && !flags.favorite);
+    api.set_item_state("m1", lisek_core::FlagsUpdate::favorite(true))
+        .await
+        .unwrap();
+    api.set_season_state("s1", 2, lisek_core::FlagsUpdate::watched(true))
+        .await
+        .unwrap();
+    let person = api.person("p1").await.unwrap();
+    assert_eq!(person.name, "Ann Actor");
+    assert_eq!(person.filmography[0].item.title, "Film");
+    assert_eq!(person.filmography[0].character.as_deref(), Some("Hero"));
+}
+
+#[tokio::test]
+async fn music_lists_album_like_and_lyrics() {
+    use wiremock::matchers::query_param;
+
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/music/lib/albums"))
+        .and(query_param("q", "rock"))
+        .and(query_param("limit", "50"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "a1", "title": "Album", "artist": "Band", "track_count": 2, "has_cover": true}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/music/albums/a1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "album": {"id": "a1", "title": "Album"},
+            "tracks": [{"id": "t1", "title": "One", "native": false, "track_number": 1}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/music/tracks/t1/like"))
+        .and(body_partial_json(json!({"liked": true})))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/music/tracks/t2/lyrics"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/activity/heartbeat"))
+        .and(body_partial_json(
+            json!({"kind": "music", "subject_id": "t1", "playing": true}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let api = signed_in(&server);
+    let albums = api
+        .music_albums(
+            "lib",
+            &lisek_core::MusicQuery {
+                q: Some(" rock ".into()),
+                limit: Some(50),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        albums[0].cover_url().as_deref(),
+        Some("/api/music/albums/a1/cover")
+    );
+    let album = api.album("a1").await.unwrap();
+    assert!(!album.tracks[0].native);
+    api.like_track("t1", true).await.unwrap();
+    assert_eq!(api.lyrics("t2").await.unwrap(), None);
+    api.music_heartbeat(&lisek_core::MusicHeartbeat::new(
+        "t1",
+        12.0,
+        Some(200.0),
+        true,
+    ))
+    .await
+    .unwrap();
+}
