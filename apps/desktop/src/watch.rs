@@ -295,10 +295,24 @@ impl Watch {
         self.report(ProgressEvent::Stop)
     }
 
-    fn report(&mut self, event: ProgressEvent) -> Task<Message> {
-        let Some(session) = &self.session else {
-            return Task::none();
-        };
+    /// The final `stop` report as a future, for closing the window: the app
+    /// waits for it (briefly) before exiting. `None` when nothing is open.
+    pub fn final_report(&mut self) -> Option<impl Future<Output = ()> + Send + 'static> {
+        if let Some(player) = &mut self.player {
+            let _ = player.stop();
+        }
+        if self.finished {
+            return None;
+        }
+        self.finished = true;
+        let (client, progress) = self.progress(ProgressEvent::Stop)?;
+        Some(async move {
+            let _ = client.report_progress(&progress).await;
+        })
+    }
+
+    fn progress(&self, event: ProgressEvent) -> Option<(ApiClient, PlaybackProgress)> {
+        let session = self.session.as_ref()?;
         let progress = PlaybackProgress {
             session_id: session.session_id.clone(),
             position_seconds: self.status.position.map_or(0.0, |p| p.as_secs_f64()),
@@ -313,7 +327,13 @@ impl Watch {
             buffered_seconds: self.status.buffered.map(|b| b.as_secs_f64()),
             dropped_frames: None,
         };
-        let client = self.client.clone();
+        Some((self.client.clone(), progress))
+    }
+
+    fn report(&mut self, event: ProgressEvent) -> Task<Message> {
+        let Some((client, progress)) = self.progress(event) else {
+            return Task::none();
+        };
         Task::perform(
             async move { client.report_progress(&progress).await },
             |r| Message::Reported(Box::new(r)),

@@ -82,3 +82,17 @@ old CPU): memory and scroll smoothness of both renderers on the home page.
 | `lisekmovie.exe` (release, stripped) | 16 MB |
 | `libmpv-2.dll` (LGPL build) | 98 MB |
 | Portable zip | 49 MB |
+
+## Video playback (M5)
+
+- Video goes through mpv's software render API (`docs/ADR-003-video-output.md`): mpv draws
+  each frame as RGB at the size of the window, the UI shows it as an image.
+- Measured 2026-12-08 in a cloud container (4 vCPU, no GPU, Xvfb), release build,
+  tiny-skia, 1280x800 window, 1280x720 H.264 at 25 fps from the mock server
+  (`tools/mock_server.py`), no audio device: about 43 % of one CPU core for the whole
+  app, 200 MB resident (the 50 MB test file sits fully in mpv's demuxer cache, which is
+  capped at 150 MB ahead and 50 MB behind). Debug build: about 150 %.
+- The wgpu renderer also plays correctly (checked on Mesa llvmpipe, a software GPU, so its
+  CPU figure says nothing about real GPUs).
+- Not measured yet: 1080p/4K files, the wgpu renderer on a real GPU, hardware decoding,
+  Windows and macOS. To do on the owner's PC.

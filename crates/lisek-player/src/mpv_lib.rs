@@ -192,6 +192,11 @@ pub fn default_candidates() -> Vec<PathBuf> {
         candidates.push(dir.join("../Frameworks").join(LIBRARY_NAME));
     }
     candidates.push(PathBuf::from(LIBRARY_NAME));
+    // Development fallback: Homebrew's libmpv (GPL build, never bundled).
+    #[cfg(target_os = "macos")]
+    for prefix in ["/opt/homebrew/lib", "/usr/local/lib"] {
+        candidates.push(Path::new(prefix).join(LIBRARY_NAME));
+    }
     candidates
 }
 
@@ -239,8 +244,8 @@ mod tests {
     }
 
     #[test]
-    fn default_candidates_end_with_bare_name() {
+    fn default_candidates_include_bare_name() {
         let candidates = default_candidates();
-        assert_eq!(candidates.last(), Some(&PathBuf::from(LIBRARY_NAME)));
+        assert!(candidates.contains(&PathBuf::from(LIBRARY_NAME)));
     }
 }

@@ -37,11 +37,19 @@ cargo build --release -p lisekmovie
 ./target/release/lisekmovie
 ```
 
-Video playback needs libmpv next to the executable (from M5). On Windows:
+Video playback needs libmpv (client API 2.x, mpv 0.35+). Release packages bundle it.
+For a source build on Windows:
 
 ```powershell
 pwsh scripts/fetch-libmpv.ps1 -Arch x86_64
 ```
+
+On Linux the distribution's `libmpv2` package works for development; on macOS,
+Homebrew's `mpv`. Bundled LGPL builds for both come from
+`.github/workflows/build-libmpv.yml` (ADR-002).
+
+Without a LisekMovie server at hand, `tools/mock_server.py --video <file>` serves one film
+and one series with that file (sign in with password `test`).
 
 Useful flags: `--version`, `--smoke-test` (checks start-up without a window),
 `--exit-after-ms <n>` and `--screenshot <file.png>` (GUI smoke test), `--screen add-server|about`,
@@ -53,7 +61,7 @@ Logs: `LISEK_LOG=debug`. Language: `LISEK_LANG=pl|en` (default: system language)
 
 ```
 crates/lisek-core     platform-independent client core (shared with Android)
-crates/lisek-player   player trait (+ libmpv backend, M5)
+crates/lisek-player   player trait and the libmpv backend
 crates/lisek-ui       Iced theme, design tokens, widgets
 crates/lisek-storage  config directories, OS keyring
 apps/desktop          the `lisekmovie` binary

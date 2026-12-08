@@ -26,7 +26,10 @@ FFmpeg; a GPL build would force the whole distributed package under GPL terms.
    copies the pinned archives into this repository's release `deps-libmpv-<date>`.
    `scripts/fetch-libmpv.ps1` tries the mirror first, then upstream; both must match the
    pinned SHA-256.
-5. **macOS and Linux (M5/M6):** no maintained LGPL binary builds are known. Plan: build
+5. **macOS and Linux (M5/M6):** no maintained LGPL binary builds are known. Build script
+   and workflow exist since M5 (`scripts/build-libmpv-unix.sh`,
+   `.github/workflows/build-libmpv.yml`, sources in `scripts/libmpv-unix-pins.json`);
+   the first run happens in pin mode (hashes printed, then committed). Plan: build
    libmpv + FFmpeg (LGPL configuration) in CI from pinned source tarballs with SHA-256,
    cache the result as a mirror release the same way, and bundle it (`.app/Contents/Frameworks`
    with `@rpath`, AppImage `usr/lib`). Distribution `libmpv` packages are not used for the

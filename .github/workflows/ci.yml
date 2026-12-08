@@ -34,6 +34,20 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  player:
+    # The libmpv backend against a real libmpv (Ubuntu 24.04: libmpv2 0.37,
+    # client API 2.x). Plays generated lavfi clips without audio or window.
+    name: player tests (libmpv)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv2
+      - run: cargo test -p lisek-player --locked
+        env:
+          LISEK_REQUIRE_MPV: "1"
+
   build:
     name: build ${{ matrix.target }}
     needs: lint

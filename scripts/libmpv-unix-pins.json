@@ -1,0 +1,64 @@
+{
+  "comment": "Sources of the LGPL libmpv built for Linux and macOS by .github/workflows/build-libmpv.yml (ADR-002). A null sha256 puts the workflow in pin mode: it downloads, prints the hashes and fails, and the hashes are copied in here by hand. 'git' sources are checked out at the pinned commit with submodules.",
+  "mirror_tag": "deps-libmpv-unix-2026-12-08",
+  "sources": [
+    {
+      "name": "dav1d",
+      "version": "1.5.1",
+      "url": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz",
+      "sha256": null,
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "freetype",
+      "version": "2.13.3",
+      "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz",
+      "sha256": null,
+      "license": "FTL"
+    },
+    {
+      "name": "fribidi",
+      "version": "1.0.16",
+      "url": "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz",
+      "sha256": null,
+      "license": "LGPL-2.1-or-later"
+    },
+    {
+      "name": "harfbuzz",
+      "version": "10.4.0",
+      "url": "https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz",
+      "sha256": null,
+      "license": "MIT"
+    },
+    {
+      "name": "libass",
+      "version": "0.17.3",
+      "url": "https://github.com/libass/libass/releases/download/0.17.3/libass-0.17.3.tar.xz",
+      "sha256": null,
+      "license": "ISC"
+    },
+    {
+      "name": "ffmpeg",
+      "version": "7.1.1",
+      "url": "https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz",
+      "sha256": null,
+      "license": "LGPL-2.1-or-later"
+    },
+    {
+      "name": "libplacebo",
+      "version": "7.349.0",
+      "git": "https://code.videolan.org/videolan/libplacebo.git",
+      "ref": "v7.349.0",
+      "commit": null,
+      "license": "LGPL-2.1-or-later"
+    },
+    {
+      "name": "mpv",
+      "version": "0.40.0",
+      "url": "https://github.com/mpv-player/mpv/archive/refs/tags/v0.40.0.tar.gz",
+      "sha256": null,
+      "license": "LGPL-2.1-or-later (built with -Dgpl=false)"
+    }
+  ],
+  "outputs": {}
+}

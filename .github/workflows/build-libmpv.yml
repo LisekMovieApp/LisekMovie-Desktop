@@ -1,0 +1,90 @@
+name: Build libmpv (Linux, macOS)
+
+# Builds the LGPL libmpv for Linux and macOS from the pinned sources
+# (scripts/libmpv-unix-pins.json) and publishes it as a mirror release, the
+# same way mirror-deps.yml does for the Windows build. Regular CI never builds
+# libmpv; it downloads this release and checks the hashes (ADR-002).
+#
+# With a null sha256/commit in the pins the build stops after printing the
+# hashes ("pin mode"); copy them into the pins file and push again.
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/libmpv-unix-pins.json
+      - scripts/build-libmpv-unix.sh
+      - .github/workflows/build-libmpv.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: libmpv ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-22.04, container: "ubuntu:20.04" }
+          - { platform: linux-aarch64, os: ubuntu-22.04-arm, container: "ubuntu:20.04" }
+          - { platform: macos-x86_64, os: macos-15-intel }
+          - { platform: macos-aarch64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Tools (Linux, glibc 2.31 baseline)
+        if: startsWith(matrix.platform, 'linux')
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git jq xz-utils \
+            build-essential pkg-config nasm python3-pip ninja-build \
+            libasound2-dev libpulse-dev libfontconfig1-dev zlib1g-dev binutils
+          python3 -m pip install --upgrade "meson>=1.4" jinja2
+      - name: Tools (macOS)
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          brew install meson ninja nasm jq pkg-config
+          python3 -m pip install --break-system-packages jinja2
+      - uses: actions/checkout@v4
+      - name: Build
+        run: scripts/build-libmpv-unix.sh "$RUNNER_TEMP/libmpv-work" "out/libmpv-${{ matrix.platform }}"
+      - name: Pack
+        run: |
+          set -eu
+          cd out
+          tar -cJf "libmpv-${{ matrix.platform }}.tar.xz" "libmpv-${{ matrix.platform }}"
+          (sha256sum "libmpv-${{ matrix.platform }}.tar.xz" 2>/dev/null || shasum -a 256 "libmpv-${{ matrix.platform }}.tar.xz") | tee "libmpv-${{ matrix.platform }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-${{ matrix.platform }}
+          path: |
+            out/libmpv-${{ matrix.platform }}.tar.xz
+            out/libmpv-${{ matrix.platform }}.sha256
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish mirror release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -r .mirror_tag scripts/libmpv-unix-pins.json)
+          cd dist
+          cat *.sha256 > SHA256SUMS
+          cat SHA256SUMS
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease \
+              --title "Dependency mirror: libmpv for Linux and macOS ($tag)" \
+              --notes "LGPL libmpv built by build-libmpv.yml from the sources pinned in scripts/libmpv-unix-pins.json (each archive has SOURCES.json). Copy the hashes from SHA256SUMS into the pins file's \"outputs\"."
+          fi
+          gh release upload "$tag" *.tar.xz SHA256SUMS --clobber

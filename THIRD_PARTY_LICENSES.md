@@ -43,7 +43,11 @@ Verified in the pinned DLL: mpv built with `-Dgpl=false` and `-Drubberband=disab
 embedded FFmpeg configuration has no `--enable-gpl`. The authoritative list of statically linked libraries is the build configuration of the
 pinned release; this table is reviewed whenever the pin changes (`scripts/fetch-libmpv.ps1`).
 
-macOS and Linux bundles: added in M6, with the same LGPL requirement.
+macOS and Linux bundles: built from source by `.github/workflows/build-libmpv.yml` with the
+same LGPL requirement (FFmpeg without `--enable-gpl`, mpv with `-Dgpl=false`). The exact
+sources and versions are pinned in `scripts/libmpv-unix-pins.json` and listed in
+`SOURCES.json` inside each archive: FFmpeg, dav1d, FreeType, FriBidi, HarfBuzz, libass,
+libplacebo and mpv, under the licenses in the table above. Shipped in packages from M6.
 
 ## Khronos Vulkan loader (Windows packages, `vulkan/vulkan-1.dll`)
 

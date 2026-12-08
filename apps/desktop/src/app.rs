@@ -51,6 +51,8 @@ pub fn run(launch: Launch) -> iced::Result {
             size: Size::new(1280.0, 800.0),
             min_size: Some(Size::new(480.0, 360.0)),
             icon,
+            // Closing goes through Message::CloseRequested (final playback report).
+            exit_on_close_request: false,
             ..window::Settings::default()
         })
         .run()
@@ -150,6 +152,9 @@ pub enum Message {
     Watch(crate::watch::Message),
     Key(keyboard::Event),
     Resized(Size),
+    /// The user closed the window.
+    CloseRequested(window::Id),
+    CloseWindow(window::Id),
     Exit,
     Screenshot(window::Screenshot),
     PlayerProbed(Result<String, String>),
@@ -248,6 +253,7 @@ impl App {
         let mut subs = vec![
             keyboard::listen().map(Message::Key),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
+            window::close_requests().map(Message::CloseRequested),
         ];
         if let Screen::Watch(watch) = &self.screen {
             subs.push(watch.subscription().map(Message::Watch));
@@ -432,6 +438,22 @@ impl App {
                     browser.width = size.width;
                 }
             }
+            Message::CloseRequested(id) => {
+                // A playing session is reported as stopped first, so the server
+                // keeps the position. Waits at most 2 s for the server.
+                if let Screen::Watch(watch) = &mut self.screen
+                    && let Some(report) = watch.final_report()
+                {
+                    let wait = async move {
+                        let report = std::pin::pin!(report);
+                        let timeout = std::pin::pin!(sleep(Duration::from_secs(2)));
+                        iced::futures::future::select(report, timeout).await;
+                    };
+                    return Task::perform(wait, move |()| Message::CloseWindow(id));
+                }
+                return window::close(id);
+            }
+            Message::CloseWindow(id) => return window::close(id),
             Message::Exit => {
                 if self.screenshot.is_some() {
                     return window::latest()
