@@ -937,7 +937,7 @@ fn render_loop(core: &Core, context: RenderContext, shared: &VideoShared, notify
             continue;
         }
         // `rgb0` leaves the padding byte undefined; make it opaque RGBA.
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         {

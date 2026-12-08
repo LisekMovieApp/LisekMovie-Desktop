@@ -68,7 +68,9 @@ fn frame_where(
 fn colourful(frame: &lisek_player::VideoFrame) -> bool {
     frame
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|p| p[..3] != frame.pixels[..3])
 }
 
@@ -104,7 +106,7 @@ fn plays_to_the_end_and_draws_frames() {
     let frame = frame_where(&player, &rx, colourful);
     assert_eq!((frame.width, frame.height), (160, 120));
     assert_eq!(frame.pixels.len(), 160 * 120 * 4);
-    assert!(frame.pixels.chunks_exact(4).all(|p| p[3] == 255));
+    assert!(frame.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
 
     let status = player.status();
     assert!(status.tracks(TrackKind::Video).count() == 1, "{status:?}");
