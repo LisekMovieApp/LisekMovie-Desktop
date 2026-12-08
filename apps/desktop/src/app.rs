@@ -171,6 +171,14 @@ pub enum Message {
     CheckUpdates,
     Settings(crate::settings::Change),
     UpdateChecked(Box<Result<Option<Release>, ApiError>>),
+    /// Download and install this release.
+    InstallUpdate(Box<Release>),
+    /// Bytes received and expected.
+    UpdateProgress(u64, u64),
+    UpdatePrepared(Box<Result<crate::updater::Staged, String>>),
+    /// Close the app, put the update in place and start the new version.
+    RestartForUpdate,
+    HideUpdateBar,
     OpenUrl(String),
 }
 
@@ -192,6 +200,12 @@ pub struct App {
     height: f32,
     /// Result of the last update check (about screen).
     update: Option<UpdateState>,
+    /// How this copy is installed (decides how updates are applied).
+    install: crate::updater::Install,
+    /// Checks run without the user asking (start and every few hours).
+    auto_check: bool,
+    /// Whether the new-version bar shows (until closed).
+    update_bar: bool,
     /// Browsing state kept while the about screen is open.
     stashed: Option<Box<Browser>>,
     /// User preferences (saved in the config directory).
@@ -212,8 +226,18 @@ enum UpdateState {
     Checking,
     UpToDate,
     Available(Release),
+    Downloading {
+        version: String,
+        received: u64,
+        total: u64,
+    },
+    /// Downloaded and unpacked: installs when the app closes.
+    Ready(String),
     Failed(String),
 }
+
+/// How often a running app looks for a new version again.
+const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Repository whose GitHub releases are the client's updates.
 const RELEASES_REPO: &str = "LisekMovieApp/LisekMovie-Desktop";
@@ -237,6 +261,9 @@ impl App {
             .map(|s| lisek_storage::Settings::load(&s.config))
             .unwrap_or_default();
         let check_updates = settings.check_updates && launch.exit_after.is_none();
+        let install = crate::updater::Install::detect();
+        crate::updater::cleanup(&install);
+        tracing::debug!(?install, "installation");
         let app = App {
             lang: Lang::detect(),
             screen,
@@ -248,6 +275,9 @@ impl App {
             width: 1280.0,
             height: 800.0,
             update: None,
+            install,
+            auto_check: check_updates,
+            update_bar: false,
             stashed: None,
             settings,
             restart_needed: false,
@@ -393,17 +423,19 @@ impl App {
                 };
             }
             Message::CheckUpdates => {
-                if matches!(self.update, Some(UpdateState::Checking)) {
+                // Nothing to look for while a found version downloads or waits.
+                if matches!(
+                    self.update,
+                    Some(
+                        UpdateState::Checking
+                            | UpdateState::Downloading { .. }
+                            | UpdateState::Ready(_)
+                    )
+                ) {
                     return Task::none();
                 }
                 self.update = Some(UpdateState::Checking);
-                let info = self
-                    .services
-                    .as_ref()
-                    .map(|s| s.info.clone())
-                    .unwrap_or_else(|| {
-                        lisek_core::ClientInfo::new(crate::services::CLIENT_NAME, "", "")
-                    });
+                let info = self.client_info();
                 return Task::perform(
                     async move {
                         lisek_core::updates::newer_release(
@@ -422,16 +454,22 @@ impl App {
                 self.save_settings();
             }
             Message::UpdateChecked(result) => {
-                // A release found by the start-up check is announced on the
-                // current screen; the settings screen shows it anyway.
-                if let Ok(Some(release)) = result.as_ref()
-                    && !matches!(self.screen, Screen::About)
-                {
-                    let line = format!("{} {}", self.t("about.update_available"), release.version);
-                    match &mut self.screen {
-                        Screen::Browse(browser) => browser.notice = Some(line),
-                        _ => self.notice = Some(line),
+                // Automatic checks repeat every few hours while the app runs.
+                let again = if self.auto_check && self.settings.check_updates {
+                    Task::perform(sleep(UPDATE_INTERVAL), |()| Message::CheckUpdates)
+                } else {
+                    Task::none()
+                };
+                if let Ok(Some(release)) = result.as_ref() {
+                    let installable = crate::updater::installable(&self.install, release);
+                    // Installed on its own when allowed; the user sees it in
+                    // About and is told once it is ready.
+                    if installable && self.settings.auto_update {
+                        let release = Box::new(release.clone());
+                        return Task::batch([again, self.update(Message::InstallUpdate(release))]);
                     }
+                    // Otherwise announced in a bar under the page.
+                    self.update_bar = true;
                 }
                 self.update = Some(match *result {
                     Ok(Some(release)) => UpdateState::Available(release),
@@ -441,6 +479,76 @@ impl App {
                         UpdateState::Failed(api_error_text(self.lang, &e))
                     }
                 });
+                return again;
+            }
+            Message::InstallUpdate(release) => {
+                if matches!(
+                    self.update,
+                    Some(UpdateState::Downloading { .. } | UpdateState::Ready(_))
+                ) {
+                    return Task::none();
+                }
+                self.update = Some(UpdateState::Downloading {
+                    version: release.version.clone(),
+                    received: 0,
+                    total: 0,
+                });
+                let install = self.install.clone();
+                let info = self.client_info();
+                let stream = iced::stream::channel(8, async move |mut out| {
+                    use iced::futures::SinkExt;
+                    let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+                    let work =
+                        crate::updater::prepare(install, *release, info, move |got, total| {
+                            let _ = tx.unbounded_send(Message::UpdateProgress(got, total));
+                        });
+                    let mut work = std::pin::pin!(work);
+                    // Progress is forwarded at most every 250 ms.
+                    let mut last = std::time::Instant::now();
+                    let result = loop {
+                        use iced::futures::{FutureExt, StreamExt};
+                        iced::futures::select! {
+                            result = work.as_mut().fuse() => break result,
+                            progress = rx.next() => {
+                                if let Some(progress) = progress
+                                    && last.elapsed() >= Duration::from_millis(250)
+                                {
+                                    last = std::time::Instant::now();
+                                    let _ = out.send(progress).await;
+                                }
+                            }
+                        }
+                    };
+                    let _ = out.send(Message::UpdatePrepared(Box::new(result))).await;
+                });
+                return Task::run(stream, |m| m);
+            }
+            Message::UpdateProgress(got, total) => {
+                if let Some(UpdateState::Downloading {
+                    received, total: t, ..
+                }) = &mut self.update
+                {
+                    *received = got;
+                    *t = total;
+                }
+            }
+            Message::UpdatePrepared(result) => match *result {
+                Ok(staged) => {
+                    let version = staged.version.clone();
+                    // Installed when the app closes, unless the user restarts now.
+                    crate::updater::apply_on_exit(staged, false);
+                    self.update_bar = true;
+                    self.update = Some(UpdateState::Ready(version));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "update download failed");
+                    self.update = Some(UpdateState::Failed(error));
+                }
+            },
+            Message::HideUpdateBar => self.update_bar = false,
+            Message::RestartForUpdate => {
+                crate::updater::restart_after_exit();
+                return window::latest().and_then(|id| Task::done(Message::CloseRequested(id)));
             }
             Message::OpenUrl(url) => {
                 // Only our own release pages are opened (https, GitHub).
@@ -1337,16 +1445,18 @@ impl App {
                 if let Some(book) = &self.book {
                     page = page.push(book.view(browser.image_cache()).map(Message::Book));
                 }
+                if let Some(bar) = self.update_bar() {
+                    page = page.push(bar);
+                }
                 return widget::page(page);
             }
             Screen::Watch(watch) => return watch.view().map(Message::Watch),
             Screen::Read(reader) => return reader.view().map(Message::Reader),
             Screen::About => self.about_view(),
         };
-        widget::page(column![
-            self.top_bar(),
-            scrollable(body).height(Length::Fill)
-        ])
+        widget::page(
+            column![self.top_bar(), scrollable(body).height(Length::Fill)].push(self.update_bar()),
+        )
     }
 
     fn top_bar(&self) -> Element<'_, Message> {
@@ -1850,6 +1960,59 @@ pub(crate) async fn sleep(delay: Duration) {
 }
 
 impl App {
+    /// How the client introduces itself to GitHub.
+    fn client_info(&self) -> lisek_core::ClientInfo {
+        self.services
+            .as_ref()
+            .map(|s| s.info.clone())
+            .unwrap_or_else(|| lisek_core::ClientInfo::new(crate::services::CLIENT_NAME, "", ""))
+    }
+
+    /// The bar under the page that announces a new version.
+    fn update_bar(&self) -> Option<Element<'_, Message>> {
+        if !self.update_bar || matches!(self.screen, Screen::About) {
+            return None;
+        }
+        let (line, action): (String, Element<'_, Message>) = match &self.update {
+            Some(UpdateState::Available(release)) => (
+                format!("{} {}", self.t("about.update_available"), release.version),
+                if crate::updater::installable(&self.install, release) {
+                    widget::primary_button(self.t("about.install_update"))
+                        .on_press(Message::InstallUpdate(Box::new(release.clone())))
+                        .into()
+                } else {
+                    widget::primary_button(self.t("about.download_update"))
+                        .on_press(Message::OpenUrl(release.url.clone()))
+                        .into()
+                },
+            ),
+            Some(UpdateState::Ready(version)) => (
+                format!("{} {version}", self.t("about.update_ready")),
+                widget::primary_button(self.t("about.restart_update"))
+                    .on_press(Message::RestartForUpdate)
+                    .into(),
+            ),
+            _ => return None,
+        };
+        let bar = row![
+            text(line)
+                .size(font::SM)
+                .color(color::GOLD)
+                .width(Length::Fill),
+            action,
+            widget::icon_button(Icon::Close).on_press(Message::HideUpdateBar),
+        ]
+        .spacing(gap::S4)
+        .align_y(Alignment::Center);
+        Some(
+            container(bar)
+                .padding(Padding::from([gap::S2, gap::S4]))
+                .width(Length::Fill)
+                .style(style::container_card)
+                .into(),
+        )
+    }
+
     /// The update check: a button, then its result.
     fn update_status(&self) -> Element<'_, Message> {
         let check = widget::secondary_button(self.t("about.check_updates")).on_press_maybe(
@@ -1874,8 +2037,40 @@ impl App {
                 ))
                 .size(font::SM)
                 .color(color::GOLD),
-                widget::primary_button(self.t("about.download_update"))
-                    .on_press(Message::OpenUrl(release.url.clone())),
+                if crate::updater::installable(&self.install, release) {
+                    widget::primary_button(self.t("about.install_update"))
+                        .on_press(Message::InstallUpdate(Box::new(release.clone())))
+                } else {
+                    widget::primary_button(self.t("about.download_update"))
+                        .on_press(Message::OpenUrl(release.url.clone()))
+                },
+            ]
+            .spacing(gap::S2)
+            .align_x(Alignment::Center)
+            .into(),
+            Some(UpdateState::Downloading {
+                version,
+                received,
+                total,
+            }) => {
+                let mb = |b: u64| b as f64 / 1_048_576.0;
+                let amount = if *total > 0 {
+                    format!("{:.1} / {:.1} MB", mb(*received), mb(*total))
+                } else {
+                    format!("{:.1} MB", mb(*received))
+                };
+                widget::muted(format!(
+                    "{} {version}… {amount}",
+                    self.t("about.update_downloading")
+                ))
+                .into()
+            }
+            Some(UpdateState::Ready(version)) => column![
+                text(format!("{} {version}", self.t("about.update_ready")))
+                    .size(font::SM)
+                    .color(color::GOLD),
+                widget::primary_button(self.t("about.restart_update"))
+                    .on_press(Message::RestartForUpdate),
             ]
             .spacing(gap::S2)
             .align_x(Alignment::Center)

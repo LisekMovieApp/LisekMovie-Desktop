@@ -24,6 +24,10 @@ sys-locale = "0.3"
 open = "5"
 directories.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Updates: unpacking release packages.
+zip = { version = "9.7", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
 [lints]

@@ -28,6 +28,13 @@ program (it contains a `lisekmovie.portable` marker file; delete it to use the u
 profile instead). Settings are on the ⚙ screen; the renderer choice applies at the
 next start.
 
+**Updates:** the app checks GitHub Releases at start and every 6 hours. A new version
+downloads in the background, is checked against the release's `SHA256SUMS` and goes in
+place when the app closes (or at once with **Restart and update**). The portable zip,
+tar.gz, AppImage and macOS app replace their own files; the Windows installer and the
+`.deb` run their installer after the app exits (`.deb` asks for the password through
+`pkexec`). Both switches are on the ⚙ screen.
+
 Development builds of every commit are available as GitHub Actions artifacts
 (workflow **CI**, artifact `lisekmovie-<target>`).
 

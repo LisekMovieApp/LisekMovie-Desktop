@@ -21,6 +21,7 @@ pub enum Change {
     AutoplayNext(bool),
     Renderer(RendererChoice),
     CheckUpdates(bool),
+    AutoUpdate(bool),
 }
 
 /// Applies a change. Returns whether it only takes effect after a restart.
@@ -38,6 +39,7 @@ pub fn apply(settings: &mut Settings, change: Change) -> bool {
             return restart;
         }
         Change::CheckUpdates(v) => settings.check_updates = v,
+        Change::AutoUpdate(v) => settings.auto_update = v,
     }
     false
 }
@@ -118,6 +120,12 @@ pub fn view<'a>(lang: Lang, settings: &'a Settings) -> Element<'a, Change> {
             settings.check_updates,
             Change::CheckUpdates
         ),
+        switch(
+            t("settings.auto_update"),
+            settings.check_updates && settings.auto_update,
+            Change::AutoUpdate
+        ),
+        widget::muted(t("settings.auto_update_hint")),
     ]
     .spacing(gap::S4)
     .width(Length::Fill)

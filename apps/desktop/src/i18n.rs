@@ -275,6 +275,14 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Sprawdzaj aktualizacje przy starcie",
             "Check for updates at start",
         ),
+        "settings.auto_update" => (
+            "Pobieraj i instaluj aktualizacje automatycznie",
+            "Download and install updates automatically",
+        ),
+        "settings.auto_update_hint" => (
+            "Nowa wersja pobiera się w tle i instaluje przy zamknięciu programu.",
+            "A new version downloads in the background and installs when the app closes.",
+        ),
         "settings.restart_needed" => (
             "Uruchom aplikację ponownie, aby zmienić renderer.",
             "Restart the application to change the renderer.",
@@ -337,6 +345,13 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Pobierz ze strony wydania",
             "Download from the release page",
         ),
+        "about.install_update" => ("Pobierz i zainstaluj", "Download and install"),
+        "about.update_downloading" => ("Pobieranie wersji", "Downloading version"),
+        "about.update_ready" => (
+            "Aktualizacja gotowa, zainstaluje się przy zamknięciu programu:",
+            "Update ready, it installs when the app closes:",
+        ),
+        "about.restart_update" => ("Uruchom ponownie i zaktualizuj", "Restart and update"),
         "about.update_failed" => (
             "Nie udało się sprawdzić aktualizacji.",
             "Could not check for updates.",

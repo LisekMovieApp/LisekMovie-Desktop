@@ -63,7 +63,8 @@ libplacebo and mpv, under the licenses in the table above. Shipped in packages f
 
 The application links many Rust crates (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 and
 similar permissive licenses). Notable ones added in 0.2.0: `zip` and `flate2` (MIT,
-EPUB reading), `souvlaki` and `zbus` (MIT, system media controls). A generated list with
+EPUB reading and updates), `tar` and `sha2` (MIT/Apache-2.0, updates), `souvlaki` and
+`zbus` (MIT, system media controls). A generated list with
 every license text (`cargo about` → `licenses.html` in each package) is still to be
 added to the release workflow.
 

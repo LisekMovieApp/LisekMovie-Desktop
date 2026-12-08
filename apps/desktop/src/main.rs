@@ -15,6 +15,7 @@ mod music;
 mod reader;
 mod services;
 mod settings;
+mod updater;
 mod watch;
 
 use std::time::Duration;
@@ -45,7 +46,10 @@ fn main() -> iced::Result {
         return check_player();
     }
 
-    app::run(options.launch)
+    let result = app::run(options.launch);
+    // A downloaded update goes in place once the window is gone.
+    updater::finish();
+    result
 }
 
 /// Picks the Iced renderer by setting `ICED_BACKEND`, the only knob Iced 0.14
