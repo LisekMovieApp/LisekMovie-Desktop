@@ -2574,7 +2574,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lisek-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "flate2",
  "rcgen",
@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "lisek-player"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libloading 0.9.1",
  "serde",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "lisek-storage"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "directories",
  "keyring",
@@ -2622,14 +2622,14 @@ dependencies = [
 
 [[package]]
 name = "lisek-ui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "iced",
 ]
 
 [[package]]
 name = "lisekmovie"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "directories",
  "flate2",

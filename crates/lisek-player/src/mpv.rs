@@ -103,6 +103,20 @@ impl Core {
         self.check(code, name)
     }
 
+    /// Sets an option that only some libmpv builds have (for example the
+    /// Lua script switches `osc` and `ytdl`, which a build without Lua does
+    /// not know). A missing option is skipped; any other error still fails.
+    fn set_optional_option(&self, name: &str, value: &str) -> Result<(), PlayerError> {
+        let (n, v) = (cstring(name)?, cstring(value)?);
+        // SAFETY: valid handle and NUL-terminated strings.
+        let code = unsafe { (self.api.set_option_string)(self.handle, n.as_ptr(), v.as_ptr()) };
+        if code == ffi::ERROR_OPTION_NOT_FOUND {
+            tracing::debug!(%name, "mpv option not in this libmpv build, skipped");
+            return Ok(());
+        }
+        self.check(code, name)
+    }
+
     fn set_string(&self, name: &str, value: &str) -> Result<(), PlayerError> {
         let (n, v) = (cstring(name)?, cstring(value)?);
         // SAFETY: as above.
@@ -255,9 +269,6 @@ impl MpvPlayer {
             ("terminal", "no"),
             ("input-default-bindings", "no"),
             ("input-vo-keyboard", "no"),
-            ("osc", "no"),
-            ("load-scripts", "no"),
-            ("ytdl", "no"),
             ("idle", "yes"),
             ("keep-open", "yes"),
             ("sub-auto", "no"),
@@ -269,6 +280,13 @@ impl MpvPlayer {
         ];
         for (name, value) in base {
             core.set_option(name, value)?;
+        }
+        // Script switches: they exist only when libmpv was built with a
+        // scripting backend (Lua for osc/ytdl). Without one there are no
+        // scripts to turn off.
+        let scripts = [("osc", "no"), ("load-scripts", "no"), ("ytdl", "no")];
+        for (name, value) in scripts {
+            core.set_optional_option(name, value)?;
         }
         core.set_option("user-agent", &options.user_agent)?;
         core.set_option("vo", if options.video { "libmpv" } else { "null" })?;

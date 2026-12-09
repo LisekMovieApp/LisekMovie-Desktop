@@ -20,7 +20,7 @@ use iced::{Alignment, ContentFit, Element, Length, Padding, Subscription, Task};
 use lisek_core::music::MUSIC_HEARTBEAT_SECONDS;
 use lisek_core::{ApiClient, ApiError, Lyrics, MusicHeartbeat, StreamProxy, Track};
 use lisek_player::mpv::{MpvOptions, MpvPlayer};
-use lisek_player::{PlaybackState, Player, PlayerEvent, PlayerStatus};
+use lisek_player::{PlaybackState, Player, PlayerError, PlayerEvent, PlayerStatus};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
@@ -101,10 +101,7 @@ impl AudioPlayer {
     pub fn new(lang: Lang, client: ApiClient, volume: f32) -> (Self, Task<Message>) {
         let (player, error) = match create_player(volume, &EVENTS, &SERIAL) {
             Ok(player) => (Some(player), None),
-            Err(reason) => (
-                None,
-                Some(format!("{} {reason}", tr(lang, "player.unavailable"))),
-            ),
+            Err(error) => (None, Some(crate::watch::player_error_text(lang, &error))),
         };
         let proxy = {
             let client = client.clone();
@@ -670,8 +667,8 @@ pub(crate) fn create_player(
     volume: f32,
     slot: &'static EventSlot,
     serial: &'static AtomicU64,
-) -> Result<MpvPlayer, String> {
-    let library = crate::watch::mpv_library()?;
+) -> Result<MpvPlayer, PlayerError> {
+    let library = crate::watch::mpv_library().map_err(PlayerError::Unavailable)?;
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
         video: false,
@@ -687,8 +684,7 @@ pub(crate) fn create_player(
         Arc::new(move |event| {
             let _ = sender.unbounded_send(event);
         }),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
     serial.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(player)

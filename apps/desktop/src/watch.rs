@@ -20,7 +20,7 @@ use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, Pr
 use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse, StreamProxy};
 use lisek_player::mpv::{MpvOptions, MpvPlayer};
 use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
-use lisek_player::{PlaybackState, Player, PlayerEvent, PlayerStatus, TrackKind};
+use lisek_player::{PlaybackState, Player, PlayerError, PlayerEvent, PlayerStatus, TrackKind};
 use lisek_storage::Settings;
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, widget};
@@ -168,8 +168,21 @@ static EVENTS: Mutex<Option<mpsc::UnboundedReceiver<PlayerEvent>>> = Mutex::new(
 /// Increases with every player, so the event subscription restarts.
 static PLAYER_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), String> {
-    let library = mpv_library()?;
+/// The text shown when the player cannot start: "libmpv is missing" only
+/// when the library itself could not be loaded, otherwise the start error.
+pub(crate) fn player_error_text(lang: Lang, error: &PlayerError) -> String {
+    match error {
+        PlayerError::Unavailable(reason) => {
+            format!("{} {reason}", tr(lang, "player.unavailable"))
+        }
+        PlayerError::Command(reason) => {
+            format!("{} {reason}", tr(lang, "player.start_failed"))
+        }
+    }
+}
+
+fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
+    let library = mpv_library().map_err(PlayerError::Unavailable)?;
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
         hardware_decoding: settings.hardware_decoding,
@@ -182,8 +195,7 @@ fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), String> {
         Arc::new(move |event| {
             let _ = sender.unbounded_send(event);
         }),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     *EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
     let serial = PLAYER_SERIAL.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     Ok((player, serial))
@@ -209,10 +221,7 @@ impl Watch {
     ) -> (Self, Task<Message>) {
         let (player, error) = match create_player(settings) {
             Ok((player, _)) => (Some(player), None),
-            Err(reason) => (
-                None,
-                Some(format!("{} {reason}", tr(lang, "player.unavailable"))),
-            ),
+            Err(error) => (None, Some(player_error_text(lang, &error))),
         };
         let mut watch = Self {
             lang,

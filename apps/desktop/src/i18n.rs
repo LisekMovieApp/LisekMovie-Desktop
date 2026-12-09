@@ -149,6 +149,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "The player is unavailable (libmpv is missing).",
         ),
         "player.failed" => ("Nie udało się odtworzyć:", "Playback failed:"),
+        "player.start_failed" => (
+            "Nie udało się uruchomić odtwarzacza:",
+            "The player could not start:",
+        ),
         "player.buffering" => ("Buforowanie…", "Buffering…"),
         "player.subtitles_off" => ("Wyłączone", "Off"),
         "player.external" => ("plik", "file"),

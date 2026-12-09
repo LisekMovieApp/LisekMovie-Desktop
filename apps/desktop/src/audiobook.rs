@@ -118,10 +118,7 @@ impl BookPlayer {
     ) -> (Self, Task<Message>) {
         let (player, error) = match create_player(volume, &EVENTS, &SERIAL) {
             Ok(player) => (Some(player), None),
-            Err(reason) => (
-                None,
-                Some(format!("{} {reason}", tr(lang, "player.unavailable"))),
-            ),
+            Err(error) => (None, Some(crate::watch::player_error_text(lang, &error))),
         };
         let speed = detail.book.speed.unwrap_or(1.0).clamp(0.5, 3.0);
         let proxy = {
