@@ -1,4 +1,33 @@
-# LisekMovie-Desktop
+<p align="center">
+  <img src="assets/brand/logo_notext.svg" alt="LisekMovie logo" width="140" />
+</p>
+
+<h1 align="center">LisekMovie Desktop</h1>
+
+<p align="center">
+  <strong>Your LisekMovie library, native on your computer.</strong><br />
+  Desktop client for a self-hosted LisekMovie server: Rust · Iced · libmpv — for Windows, Linux and macOS
+</p>
+
+<p align="center">
+  <a href="https://github.com/LisekMovieApp/LisekMovie-Desktop/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/LisekMovieApp/LisekMovie-Desktop?sort=semver&label=release&color=bda24d" /></a>
+  <a href="https://github.com/LisekMovieApp/LisekMovie-Desktop/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/LisekMovieApp/LisekMovie-Desktop/ci.yml?branch=main&label=CI" /></a>
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-b7410e?logo=rust&logoColor=white" />
+  <img alt="Iced" src="https://img.shields.io/badge/Iced-0.14-3645ff" />
+  <img alt="libmpv" src="https://img.shields.io/badge/video-libmpv-555" />
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20·%20Linux%20·%20macOS-555" />
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-555" /></a>
+</p>
+
+<p align="center">
+  <a href="#download-and-run">Download and run</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#privacy">Privacy</a> ·
+  <a href="#license">License</a>
+</p>
+
+---
 
 Native desktop client for the [LisekMovie](https://github.com/LisekMovieApp/LisekMovie-app)
 self-hosted media server, for Linux, Windows and macOS. Written in Rust with
