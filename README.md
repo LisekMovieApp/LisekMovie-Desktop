@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/logo_notext.svg" alt="LisekMovie logo" width="140" />
+  <img src="docs/assets/github/banner.webp" alt="LisekMovie Desktop" width="100%" />
 </p>
 
 <h1 align="center">LisekMovie Desktop</h1>
