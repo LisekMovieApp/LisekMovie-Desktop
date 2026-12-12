@@ -711,6 +711,20 @@ mod tests {
             added_at: 5,
             ..Entry::default()
         };
+        // Prepared only counts for a download that is running.
+        downloads.running.insert(
+            "film-1".into(),
+            Running {
+                cancel: Arc::new(AtomicBool::new(false)),
+                done: 0,
+                total: 0,
+                sample: (0, Instant::now()),
+                speed: 0.0,
+            },
+        );
+        let mut gone = Downloads::load(Some(dir.clone()));
+        let _ = gone.update(Message::Prepared(Box::new(entry.clone())));
+        assert!(gone.entry("film-1").is_none(), "deleted before the ticket");
         let _ = downloads.update(Message::Prepared(Box::new(entry)));
         downloads.set_position("film-1", 42.0, Some(600.0));
         let loaded = Downloads::load(Some(dir.clone()));
