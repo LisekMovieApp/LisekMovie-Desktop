@@ -110,6 +110,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Changes the interface language.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
     pub fn open(
         lang: Lang,
         client: ApiClient,

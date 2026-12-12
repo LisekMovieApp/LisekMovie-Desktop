@@ -324,6 +324,70 @@ pub struct NextEpisode {
     pub duration_seconds: Option<f64>,
 }
 
+/// `GET /api/media/{id}/trickplay`: seek preview thumbnails on JPEG sheets.
+/// Thumbnail `n` (the moment `n * interval_seconds`) is on sheet
+/// `n / (columns * rows)`, column `n % columns`, row
+/// `(n % (columns * rows)) / columns`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrickplayManifest {
+    pub interval_seconds: u32,
+    /// Tile size in pixels.
+    pub width: u32,
+    pub height: u32,
+    pub columns: u32,
+    pub rows: u32,
+    /// Thumbnails in total (the last sheet may be partly empty).
+    pub count: u32,
+    /// Server-relative sheet URLs in order.
+    pub sheets: Vec<String>,
+}
+
+/// Where one thumbnail is: sheet index and its pixel rectangle on the sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrickplayTile {
+    pub sheet: usize,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl TrickplayManifest {
+    /// Whether the geometry makes sense (no zero sizes, sheets present).
+    pub fn is_usable(&self) -> bool {
+        self.interval_seconds > 0
+            && self.width > 0
+            && self.height > 0
+            && self.columns > 0
+            && self.rows > 0
+            && self.count > 0
+            && !self.sheets.is_empty()
+    }
+
+    /// The thumbnail for the moment `seconds`, or `None` past the last one.
+    pub fn tile_at(&self, seconds: f64) -> Option<TrickplayTile> {
+        if !self.is_usable() || !seconds.is_finite() {
+            return None;
+        }
+        let n = (seconds.max(0.0) / f64::from(self.interval_seconds)) as u32;
+        let n = n.min(self.count - 1);
+        let per_sheet = self.columns * self.rows;
+        let sheet = (n / per_sheet) as usize;
+        if sheet >= self.sheets.len() {
+            return None;
+        }
+        let in_sheet = n % per_sheet;
+        Some(TrickplayTile {
+            sheet,
+            x: (in_sheet % self.columns) * self.width,
+            y: (in_sheet / self.columns) * self.height,
+            width: self.width,
+            height: self.height,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,5 +470,45 @@ mod tests {
         .unwrap();
         assert_eq!(body["event"], "heartbeat");
         assert!(body.get("buffered_seconds").is_none());
+    }
+
+    #[test]
+    fn trickplay_tiles() {
+        let m = TrickplayManifest {
+            interval_seconds: 10,
+            width: 320,
+            height: 180,
+            columns: 10,
+            rows: 10,
+            count: 150,
+            sheets: vec!["/a".into(), "/b".into()],
+        };
+        assert_eq!(
+            m.tile_at(0.0),
+            Some(TrickplayTile {
+                sheet: 0,
+                x: 0,
+                y: 0,
+                width: 320,
+                height: 180
+            })
+        );
+        // n = 123: sheet 1, index 23: column 3, row 2.
+        assert_eq!(
+            m.tile_at(1235.0),
+            Some(TrickplayTile {
+                sheet: 1,
+                x: 960,
+                y: 360,
+                width: 320,
+                height: 180
+            })
+        );
+        // Past the end: the last thumbnail.
+        assert_eq!(
+            m.tile_at(99_999.0).map(|t| (t.sheet, t.x, t.y)),
+            Some((1, 2880, 720))
+        );
+        assert_eq!(TrickplayManifest::default().tile_at(5.0), None);
     }
 }

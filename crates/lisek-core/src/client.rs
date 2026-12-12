@@ -22,12 +22,14 @@ use crate::browse::{
 };
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
-use crate::models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
+use crate::models::{AvatarResponse, Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
 use crate::music::{
     Album, AlbumDetail, Artist, ArtistDetail, Genre, Lyrics, MusicHeartbeat, MusicQuery, Playlist,
     PlaylistDetail, Track,
 };
-use crate::playback::{NextEpisode, PlaybackProgress, ProgressAck, StartRequest, StartResponse};
+use crate::playback::{
+    NextEpisode, PlaybackProgress, ProgressAck, StartRequest, StartResponse, TrickplayManifest,
+};
 use crate::tls::LisekVerifier;
 
 /// Time allowed to open a connection.
@@ -199,6 +201,42 @@ impl ApiClient {
     /// that must change its password first.
     pub async fn me(&self) -> Result<Me, ApiError> {
         self.send(self.authed(Method::GET, "api/auth/me")?).await
+    }
+
+    /// `PUT /api/users/me/language`: the account's interface language
+    /// (`en` or `pl`). Returns the updated account.
+    pub async fn set_language(&self, language: &str) -> Result<Me, ApiError> {
+        let body = serde_json::json!({ "ui_language": language });
+        self.send(
+            self.authed(Method::PUT, "api/users/me/language")?
+                .json(&body),
+        )
+        .await
+    }
+
+    /// `POST /api/users/me/avatar`: uploads a new avatar (the raw image:
+    /// JPEG, PNG, WebP or GIF, up to 10 MB). Returns its URL.
+    pub async fn upload_avatar(
+        &self,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Option<String>, ApiError> {
+        let response: AvatarResponse = self
+            .send(
+                self.authed(Method::POST, "api/users/me/avatar")?
+                    .header(reqwest::header::CONTENT_TYPE, content_type)
+                    .body(bytes),
+            )
+            .await?;
+        Ok(response.avatar_url)
+    }
+
+    /// `DELETE /api/users/me/avatar`: back to the initial.
+    pub async fn delete_avatar(&self) -> Result<(), ApiError> {
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::DELETE, "api/users/me/avatar")?)
+            .await?;
+        Ok(())
     }
 
     /// `POST /api/auth/password`. The server ends the old session and returns
@@ -572,6 +610,28 @@ impl ApiClient {
         Ok(())
     }
 
+    /// `PUT /api/music/playlists/{id}`: renames a playlist and/or replaces
+    /// its tracks. `None` leaves that part as it is.
+    pub async fn update_playlist(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        track_ids: Option<&[String]>,
+    ) -> Result<(), ApiError> {
+        let path = format!("api/music/playlists/{}", segment(id));
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name {
+            body.insert("name".to_owned(), serde_json::json!(name));
+        }
+        if let Some(ids) = track_ids {
+            body.insert("track_ids".to_owned(), serde_json::json!(ids));
+        }
+        let _: Option<serde_json::Value> = self
+            .send(self.authed(Method::PUT, &path)?.json(&body))
+            .await?;
+        Ok(())
+    }
+
     /// `DELETE /api/music/playlists/{id}`.
     pub async fn delete_playlist(&self, id: &str) -> Result<(), ApiError> {
         let path = format!("api/music/playlists/{}", segment(id));
@@ -779,6 +839,17 @@ impl ApiClient {
         let path = format!("api/media/{}/next", segment(item_id));
         match self.get_json::<Option<NextEpisode>>(&path).await {
             Ok(next) => Ok(next.filter(|n| !n.id.is_empty())),
+            Err(e) if e.status() == Some(404) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/media/{id}/trickplay`: seek-bar preview thumbnails, or
+    /// `None` while the server has not made them (`404`).
+    pub async fn trickplay(&self, item_id: &str) -> Result<Option<TrickplayManifest>, ApiError> {
+        let path = format!("api/media/{}/trickplay", segment(item_id));
+        match self.get_json::<TrickplayManifest>(&path).await {
+            Ok(manifest) => Ok(Some(manifest).filter(TrickplayManifest::is_usable)),
             Err(e) if e.status() == Some(404) => Ok(None),
             Err(e) => Err(e),
         }

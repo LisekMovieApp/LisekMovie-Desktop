@@ -81,6 +81,14 @@ pub struct Me {
     pub server_language: String,
 }
 
+/// `POST /api/users/me/avatar` answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AvatarResponse {
+    /// `None` after the avatar was removed.
+    pub avatar_url: Option<String>,
+}
+
 /// An opaque session token. `Debug` and `Display` never show the value, so it
 /// cannot end up in logs by accident; use [`SessionToken::expose`] to send it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

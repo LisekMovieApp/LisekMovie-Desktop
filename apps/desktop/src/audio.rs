@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iced::futures::channel::mpsc;
-use iced::widget::{Column, button, column, container, image, row, slider, text};
+use iced::widget::{Column, button, column, container, image, row, slider, text, tooltip};
 use iced::{Alignment, ContentFit, Element, Length, Padding, Subscription, Task};
 
 use lisek_core::music::MUSIC_HEARTBEAT_SECONDS;
@@ -43,10 +43,44 @@ pub enum Message {
     Volume(f32),
     ToggleQueue,
     ToggleLyrics,
+    /// Off, then the whole queue, then one track.
+    CycleRepeat,
     LyricsLoaded(String, Box<Result<Option<Lyrics>, ApiError>>),
     Heartbeat,
     Beat(Box<Result<(), ApiError>>),
     Close,
+}
+
+/// What happens at the end of a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Repeat {
+    /// Play to the end of the queue and stop.
+    #[default]
+    Off,
+    /// Start the queue again after its last track.
+    All,
+    /// Play the same track again.
+    One,
+}
+
+impl Repeat {
+    fn next(self) -> Self {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+
+    /// The track to play after `index` ended in a queue of `len`.
+    pub fn after(self, index: usize, len: usize) -> Option<usize> {
+        match self {
+            Repeat::One if index < len => Some(index),
+            _ if index + 1 < len => Some(index + 1),
+            Repeat::All if len > 0 => Some(0),
+            _ => None,
+        }
+    }
 }
 
 /// Where a player's event receiver waits for its subscription.
@@ -84,6 +118,7 @@ pub struct AudioPlayer {
     show_queue: bool,
     lyrics: Option<(String, Option<Lyrics>)>,
     show_lyrics: bool,
+    repeat: Repeat,
 }
 
 impl std::fmt::Debug for AudioPlayer {
@@ -97,6 +132,11 @@ impl std::fmt::Debug for AudioPlayer {
 }
 
 impl AudioPlayer {
+    /// Changes the interface language.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
     /// Starts the player for a server; it plays once the proxy is up.
     pub fn new(lang: Lang, client: ApiClient, volume: f32) -> (Self, Task<Message>) {
         let (player, error) = match create_player(volume, &EVENTS, &SERIAL) {
@@ -130,6 +170,7 @@ impl AudioPlayer {
             show_queue: false,
             lyrics: None,
             show_lyrics: false,
+            repeat: Repeat::Off,
         };
         (audio, proxy)
     }
@@ -323,7 +364,15 @@ impl AudioPlayer {
                 self.status = player.status();
                 self.beat(!pause, false)
             }
-            Message::Next => self.go_to(self.index + 1),
+            Message::Next => match (self.index + 1 < self.queue.len(), self.repeat) {
+                (true, _) => self.go_to(self.index + 1),
+                (false, Repeat::All) => self.go_to(0),
+                (false, _) => Task::none(),
+            },
+            Message::CycleRepeat => {
+                self.repeat = self.repeat.next();
+                Task::none()
+            }
             Message::Previous => {
                 // Like other players: restart the track after 3 seconds.
                 if self.position() > 3.0 || self.index == 0 {
@@ -407,8 +456,8 @@ impl AudioPlayer {
         if self.status.ended && !self.end_handled && !self.queue.is_empty() {
             self.end_handled = true;
             let ended = self.beat(false, true);
-            if self.index + 1 < self.queue.len() {
-                self.index += 1;
+            if let Some(next) = self.repeat.after(self.index, self.queue.len()) {
+                self.index = next;
                 return Task::batch([ended, self.load_current(0.0)]);
             }
             return ended;
@@ -485,8 +534,10 @@ impl AudioPlayer {
             widget::icon_button(Icon::Previous).on_press(Message::Previous),
             widget::icon_button(if playing { Icon::Pause } else { Icon::Play })
                 .on_press(Message::TogglePause),
-            widget::icon_button(Icon::Next)
-                .on_press_maybe((self.index + 1 < self.queue.len()).then_some(Message::Next),),
+            widget::icon_button(Icon::Next).on_press_maybe(
+                (self.index + 1 < self.queue.len() || self.repeat == Repeat::All)
+                    .then_some(Message::Next),
+            ),
         ]
         .spacing(gap::S1)
         .align_y(Alignment::Center);
@@ -536,6 +587,30 @@ impl AudioPlayer {
             controls,
             seek,
             volume,
+            tooltip(
+                row![
+                    toggle(
+                        Icon::Repeat,
+                        self.repeat != Repeat::Off,
+                        Message::CycleRepeat
+                    ),
+                    text(if self.repeat == Repeat::One { "1" } else { "" })
+                        .size(font::XS)
+                        .color(color::GOLD),
+                ]
+                .align_y(Alignment::Center),
+                container(
+                    text(t(match self.repeat {
+                        Repeat::Off => "music.repeat_off",
+                        Repeat::All => "music.repeat_all",
+                        Repeat::One => "music.repeat_one",
+                    }))
+                    .size(font::XS)
+                )
+                .padding(gap::S1_5)
+                .style(style::container_raised),
+                tooltip::Position::Top,
+            ),
             toggle(Icon::Subtitles, self.show_lyrics, Message::ToggleLyrics),
             toggle(Icon::Queue, self.show_queue, Message::ToggleQueue),
             widget::icon_button(Icon::Close).on_press(Message::Close),
@@ -688,4 +763,18 @@ pub(crate) fn create_player(
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
     serial.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(player)
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::Repeat;
+
+    #[test]
+    fn repeat_order() {
+        assert_eq!(Repeat::Off.after(0, 3), Some(1));
+        assert_eq!(Repeat::Off.after(2, 3), None);
+        assert_eq!(Repeat::All.after(2, 3), Some(0));
+        assert_eq!(Repeat::One.after(2, 3), Some(2));
+        assert_eq!(Repeat::All.after(0, 0), None);
+    }
 }

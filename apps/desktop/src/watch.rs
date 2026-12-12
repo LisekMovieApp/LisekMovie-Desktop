@@ -18,9 +18,11 @@ use iced::{
 };
 use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, ProgressAck};
 use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse, StreamProxy};
+use lisek_core::{TrickplayManifest, TrickplayTile};
 use lisek_player::mpv::{MpvOptions, MpvPlayer};
 use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
 use lisek_player::{PlaybackState, Player, PlayerError, PlayerEvent, PlayerStatus, TrackKind};
+use lisek_storage::Quality;
 use lisek_storage::Settings;
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, widget};
@@ -79,6 +81,68 @@ pub enum Message {
     CancelNext,
     ToggleFullscreen,
     Key(keyboard::Event),
+    /// Ask the server for another quality; playback goes on where it is.
+    SelectQuality(Quality),
+    /// Seek-bar previews: the manifest and its decoded sheets.
+    TrickplayLoaded(Option<Arc<Trickplay>>),
+    /// The pointer is over the seek bar, this many pixels from its left.
+    SeekHover(f32),
+    SeekHoverEnd,
+}
+
+/// Seek-bar preview thumbnails, decoded once per item.
+#[derive(Debug)]
+pub struct Trickplay {
+    manifest: TrickplayManifest,
+    /// RGBA sheets in manifest order; `None` where one failed to load.
+    sheets: Vec<Option<::image::RgbaImage>>,
+}
+
+impl Trickplay {
+    /// Loads the manifest and all its sheets; `None` without previews.
+    async fn load(client: ApiClient, item_id: String) -> Option<Arc<Self>> {
+        let manifest = match client.trickplay(&item_id).await {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::debug!(?error, "trickplay manifest failed");
+                return None;
+            }
+        };
+        let mut sheets = Vec::with_capacity(manifest.sheets.len());
+        for url in &manifest.sheets {
+            let sheet = match client.file_bytes(url, TRICKPLAY_SHEET_MAX).await {
+                Ok(bytes) => ::image::load_from_memory(&bytes)
+                    .map(|img| img.to_rgba8())
+                    .map_err(|e| tracing::debug!(error = %e, "trickplay sheet undecodable"))
+                    .ok(),
+                Err(error) => {
+                    tracing::debug!(?error, "trickplay sheet failed");
+                    None
+                }
+            };
+            sheets.push(sheet);
+        }
+        sheets
+            .iter()
+            .any(Option::is_some)
+            .then(|| Arc::new(Self { manifest, sheets }))
+    }
+
+    /// The thumbnail at `seconds`, cut out of its sheet.
+    fn thumbnail(&self, seconds: f64) -> Option<(TrickplayTile, image::Handle)> {
+        let tile = self.manifest.tile_at(seconds)?;
+        let sheet = self.sheets.get(tile.sheet)?.as_ref()?;
+        if tile.x + tile.width > sheet.width() || tile.y + tile.height > sheet.height() {
+            return None;
+        }
+        let cut =
+            ::image::imageops::crop_imm(sheet, tile.x, tile.y, tile.width, tile.height).to_image();
+        Some((
+            tile,
+            image::Handle::from_rgba(tile.width, tile.height, cut.into_raw()),
+        ))
+    }
 }
 
 /// A started session and, for `https` servers, the loopback proxy that
@@ -95,7 +159,16 @@ pub enum Menu {
     Audio,
     Subtitles,
     Chapters,
+    Quality,
 }
+
+/// Largest trickplay sheet accepted (bytes).
+const TRICKPLAY_SHEET_MAX: u64 = 16 * 1024 * 1024;
+/// Width of the preview above the seek bar (logical pixels).
+const PREVIEW_WIDTH: f32 = 240.0;
+/// Distance of the preview from the bottom of the window: above the seek
+/// bar (control padding, button row, bar and gaps).
+const PREVIEW_BOTTOM: f32 = 96.0;
 
 /// The player screen.
 pub struct Watch {
@@ -137,6 +210,13 @@ pub struct Watch {
     max_height: Option<i32>,
     /// Chapters from the item details (file or generated scenes).
     chapters: Vec<lisek_core::Chapter>,
+    /// Quality picked in the player (starts at the setting).
+    quality: Quality,
+    trickplay: Option<Arc<Trickplay>>,
+    /// Pointer position over the seek bar (pixels from its left).
+    seek_hover: Option<f32>,
+    /// The thumbnail shown above the seek bar and its time (seconds).
+    preview: Option<(TrickplayTile, image::Handle, f64)>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -211,6 +291,11 @@ fn player_events(_serial: &u64) -> mpsc::UnboundedReceiver<PlayerEvent> {
 }
 
 impl Watch {
+    /// Changes the interface language.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
     /// Opens the player and starts a playback session.
     pub fn open(
         lang: Lang,
@@ -253,6 +338,10 @@ impl Watch {
             autoplay_next: settings.autoplay_next,
             max_height: settings.quality.max_height(),
             chapters: Vec::new(),
+            quality: settings.quality,
+            trickplay: None,
+            seek_hover: None,
+            preview: None,
         };
         watch.resize(size);
         if watch.player.is_none() {
@@ -481,12 +570,42 @@ impl Watch {
             Message::SeekDrag(value) => {
                 self.last_motion = Instant::now();
                 self.seek_preview = Some(value);
+                self.update_preview();
                 Task::none()
             }
-            Message::SeekRelease => match self.seek_preview.take() {
-                Some(value) => self.seek_to(Duration::from_secs_f32(value.max(0.0))),
-                None => Task::none(),
-            },
+            Message::SeekRelease => {
+                let task = match self.seek_preview.take() {
+                    Some(value) => self.seek_to(Duration::from_secs_f32(value.max(0.0))),
+                    None => Task::none(),
+                };
+                self.update_preview();
+                task
+            }
+            Message::SeekHover(x) => {
+                self.last_motion = Instant::now();
+                self.seek_hover = Some(x);
+                self.update_preview();
+                Task::none()
+            }
+            Message::SeekHoverEnd => {
+                self.seek_hover = None;
+                self.update_preview();
+                Task::none()
+            }
+            Message::TrickplayLoaded(trickplay) => {
+                self.trickplay = trickplay;
+                self.update_preview();
+                Task::none()
+            }
+            Message::SelectQuality(quality) => {
+                self.menu = None;
+                if quality == self.quality || self.session.is_none() {
+                    return Task::none();
+                }
+                self.quality = quality;
+                self.max_height = quality.max_height();
+                self.restart()
+            }
             Message::ChaptersLoaded(chapters) => {
                 self.chapters = chapters;
                 Task::none()
@@ -559,6 +678,72 @@ impl Watch {
                 iced::window::latest().and_then(move |id| iced::window::set_mode(id, mode))
             }
             Message::Key(event) => self.on_key(event),
+        }
+    }
+
+    /// Ends the current server session and starts a new one at the same
+    /// position (after a quality change).
+    fn restart(&mut self) -> Task<Message> {
+        let position = self.status.position.map(|p| p.as_secs_f64());
+        let stop = if self.finished {
+            Task::none()
+        } else {
+            self.report(ProgressEvent::Stop)
+        };
+        self.session = None;
+        self.reported_paused = None;
+        self.finished = false;
+        self.end_handled = false;
+        self.next_deadline = None;
+        self.added_subtitles.clear();
+        self.error = None;
+        Task::batch([stop, self.start(position.or(Some(0.0)))])
+    }
+
+    /// Duration of the media, as far as it is known.
+    fn known_duration(&self) -> Duration {
+        self.status
+            .duration
+            .or(self
+                .session
+                .as_ref()
+                .and_then(|s| s.duration_seconds)
+                .map(Duration::from_secs_f64))
+            .unwrap_or_default()
+    }
+
+    /// Width of the seek bar in logical pixels (the bar fills the window
+    /// between the control padding).
+    fn seekbar_width(&self) -> f32 {
+        (self.size.0 - 2.0 * gap::S6).max(1.0)
+    }
+
+    /// Picks the thumbnail for the dragged or hovered moment.
+    fn update_preview(&mut self) {
+        let Some(trickplay) = &self.trickplay else {
+            self.preview = None;
+            return;
+        };
+        let duration = self.known_duration().as_secs_f64();
+        let seconds = match (self.seek_preview, self.seek_hover) {
+            (Some(value), _) => f64::from(value),
+            (None, Some(x)) if duration > 0.0 => {
+                f64::from((x / self.seekbar_width()).clamp(0.0, 1.0)) * duration
+            }
+            _ => {
+                self.preview = None;
+                return;
+            }
+        };
+        let tile = trickplay.manifest.tile_at(seconds);
+        match (&mut self.preview, tile) {
+            // Same thumbnail: only the time moves.
+            (Some((shown, _, at)), Some(tile)) if *shown == tile => *at = seconds,
+            _ => {
+                self.preview = trickplay
+                    .thumbnail(seconds)
+                    .map(|(tile, handle)| (tile, handle, seconds));
+            }
         }
     }
 
@@ -639,7 +824,14 @@ impl Watch {
             },
             Message::ChaptersLoaded,
         );
-        Task::batch([next, chapters])
+        if self.trickplay.is_some() {
+            return Task::batch([next, chapters]);
+        }
+        let trickplay = Task::perform(
+            Trickplay::load(self.client.clone(), self.request.item_id.clone()),
+            Message::TrickplayLoaded,
+        );
+        Task::batch([next, chapters, trickplay])
     }
 
     fn add_server_subtitle(&mut self, id: &str) {
@@ -827,6 +1019,10 @@ impl Watch {
             if let (true, Some(next)) = (self.status.ended, &self.next) {
                 layers.push(self.next_card(next));
             }
+            // Last, so the layers under it keep their place in the tree.
+            if let Some(preview) = self.preview_view().filter(|_| self.controls_visible()) {
+                layers.push(preview);
+            }
         }
         let content = stack(layers).width(Length::Fill).height(Length::Fill);
         mouse_area(content)
@@ -871,15 +1067,7 @@ impl Watch {
         .spacing(gap::S3)
         .align_y(Alignment::Center);
 
-        let duration = self
-            .status
-            .duration
-            .or(self
-                .session
-                .as_ref()
-                .and_then(|s| s.duration_seconds)
-                .map(Duration::from_secs_f64))
-            .unwrap_or_default();
+        let duration = self.known_duration();
         let position = self
             .seek_preview
             .map(|v| Duration::from_secs_f32(v.max(0.0)))
@@ -892,6 +1080,9 @@ impl Watch {
         )
         .on_release(Message::SeekRelease)
         .step(1.0_f32);
+        let seekbar = mouse_area(seekbar)
+            .on_move(|point| Message::SeekHover(point.x))
+            .on_exit(Message::SeekHoverEnd);
 
         let play_icon = if self.status.paused || self.status.ended {
             Icon::Play
@@ -942,6 +1133,13 @@ impl Watch {
             );
         }
         bar = bar.push(
+            button(text(quality_label(self.lang, self.quality)).size(font::SM))
+                .style(lisek_ui::theme::style::button_chip(
+                    self.menu == Some(Menu::Quality),
+                ))
+                .on_press(Message::ToggleMenu(Menu::Quality)),
+        );
+        bar = bar.push(
             widget::icon_button(Icon::Subtitles).on_press(Message::ToggleMenu(Menu::Subtitles)),
         );
         if self.next.is_some() {
@@ -956,11 +1154,19 @@ impl Watch {
             .on_press(Message::ToggleFullscreen),
         );
 
-        let mut bottom = Column::new().spacing(gap::S2);
-        if let Some(menu) = self.menu {
-            bottom = bottom.push(container(self.track_menu(menu)).align_right(Length::Fill));
-        }
-        bottom = bottom.push(seekbar).push(bar);
+        // Always the same children, so the seek bar and the buttons keep
+        // their widget state (hover, press) when a menu opens or closes.
+        let menu: Element<'_, Message> = match self.menu {
+            Some(menu) => container(self.track_menu(menu))
+                .align_right(Length::Fill)
+                .into(),
+            None => Space::new().height(Length::Shrink).into(),
+        };
+        let bottom = Column::new()
+            .spacing(gap::S2)
+            .push(menu)
+            .push(seekbar)
+            .push(bar);
 
         container(column![top, Space::new().height(Length::Fill), bottom].spacing(gap::S2))
             .padding(Padding::from([gap::S4, gap::S6]))
@@ -968,6 +1174,42 @@ impl Watch {
             .height(Length::Fill)
             .style(lisek_ui::theme::style::container_hero_scrim)
             .into()
+    }
+
+    /// The thumbnail above the seek bar, under the pointer.
+    fn preview_view(&self) -> Option<Element<'_, Message>> {
+        let (tile, handle, seconds) = self.preview.as_ref()?;
+        let height = PREVIEW_WIDTH * tile.height as f32 / tile.width.max(1) as f32;
+        let duration = self.known_duration().as_secs_f64().max(1.0);
+        let x = (seconds / duration) as f32 * self.seekbar_width();
+        let left =
+            (x - PREVIEW_WIDTH / 2.0).clamp(0.0, (self.seekbar_width() - PREVIEW_WIDTH).max(0.0));
+        let card = column![
+            image(handle.clone())
+                .width(Length::Fixed(PREVIEW_WIDTH))
+                .height(Length::Fixed(height))
+                .content_fit(ContentFit::Fill)
+                .border_radius(4.0),
+            text(format_time(Duration::from_secs_f64(seconds.max(0.0))))
+                .size(font::SM)
+                .color(color::TEXT_PRIMARY),
+        ]
+        .spacing(gap::S1)
+        .align_x(Alignment::Center);
+        // Above the seek bar: the control padding, the button row and the bar.
+        Some(
+            container(row![
+                Space::new().width(Length::Fixed(left)),
+                container(card)
+                    .padding(2)
+                    .style(lisek_ui::theme::style::container_raised),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(Padding::from([0.0, gap::S6]).bottom(PREVIEW_BOTTOM))
+            .into(),
+        )
     }
 
     fn display_title(&self) -> String {
@@ -983,6 +1225,20 @@ impl Watch {
                 .on_press(message)
         };
         match menu {
+            Menu::Quality => {
+                for quality in [
+                    Quality::Original,
+                    Quality::P1080,
+                    Quality::P720,
+                    Quality::P480,
+                ] {
+                    items = items.push(entry(
+                        quality_label(self.lang, quality),
+                        quality == self.quality,
+                        Message::SelectQuality(quality),
+                    ));
+                }
+            }
             Menu::Chapters => {
                 let now = self.status.position.unwrap_or_default().as_secs_f64();
                 let current = self.chapters.iter().rposition(|c| c.start_seconds <= now);
@@ -1084,6 +1340,15 @@ impl Watch {
         .align_bottom(Length::Fill)
         .padding(Padding::from([120.0, gap::S8]))
         .into()
+    }
+}
+
+fn quality_label(lang: Lang, quality: Quality) -> String {
+    match quality {
+        Quality::Original => tr(lang, "settings.quality_original").to_owned(),
+        Quality::P1080 => "1080p".to_owned(),
+        Quality::P720 => "720p".to_owned(),
+        Quality::P480 => "480p".to_owned(),
     }
 }
 

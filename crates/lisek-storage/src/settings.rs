@@ -47,6 +47,28 @@ impl Quality {
     }
 }
 
+/// Interface language of the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    /// The signed-in account's language, else the system's.
+    #[default]
+    Auto,
+    Pl,
+    En,
+}
+
+impl UiLanguage {
+    /// The code the server uses (`pl`, `en`); `None` for automatic.
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Pl => Some("pl"),
+            Self::En => Some("en"),
+        }
+    }
+}
+
 /// Renderer used at the next start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +114,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Text size of the e-book reader, in points.
     pub reader_font_size: f32,
+    /// Interface language.
+    pub ui_language: UiLanguage,
 }
 
 /// Smallest and largest text size of the e-book reader.
@@ -111,6 +135,7 @@ impl Default for Settings {
             check_updates: true,
             auto_update: true,
             reader_font_size: 19.0,
+            ui_language: UiLanguage::Auto,
         }
     }
 }

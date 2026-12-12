@@ -4,7 +4,7 @@
 use iced::widget::{Row, button, column, row, text, text_input, toggler};
 use iced::{Alignment, Element, Length, Padding};
 
-use lisek_storage::{Quality, RendererChoice, Settings, SubtitleMode};
+use lisek_storage::{Quality, RendererChoice, Settings, SubtitleMode, UiLanguage};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{style, widget};
 
@@ -22,6 +22,8 @@ pub enum Change {
     Renderer(RendererChoice),
     CheckUpdates(bool),
     AutoUpdate(bool),
+    /// Interface language (the app also saves it to the account).
+    UiLanguage(UiLanguage),
 }
 
 /// Applies a change. Returns whether it only takes effect after a restart.
@@ -40,6 +42,7 @@ pub fn apply(settings: &mut Settings, change: Change) -> bool {
         }
         Change::CheckUpdates(v) => settings.check_updates = v,
         Change::AutoUpdate(v) => settings.auto_update = v,
+        Change::UiLanguage(v) => settings.ui_language = v,
     }
     false
 }
@@ -113,6 +116,17 @@ pub fn view<'a>(lang: Lang, settings: &'a Settings) -> Element<'a, Change> {
             Change::HardwareDecoding
         ),
         widget::section_title(t("settings.app")),
+        choices(
+            t("settings.ui_language"),
+            [
+                (UiLanguage::Auto, t("settings.ui_language_auto")),
+                (UiLanguage::Pl, "Polski"),
+                (UiLanguage::En, "English"),
+            ],
+            settings.ui_language,
+            Change::UiLanguage,
+        ),
+        widget::muted(t("settings.ui_language_hint")),
         renderer,
         widget::muted(t("settings.renderer_hint")),
         switch(

@@ -180,6 +180,15 @@ pub enum Message {
     RestartForUpdate,
     HideUpdateBar,
     OpenUrl(String),
+    /// The account's language was saved on the server.
+    LanguageSaved(Box<Result<Me, ApiError>>),
+    /// Choose a picture for the account's avatar.
+    PickAvatar,
+    /// The chosen picture (bytes, content type), `None` when cancelled.
+    AvatarPicked(Result<Option<(Vec<u8>, String)>, &'static str>),
+    AvatarSaved(Box<Result<Option<String>, ApiError>>),
+    RemoveAvatar,
+    AvatarRemoved(Box<Result<(), ApiError>>),
 }
 
 /// Root application state.
@@ -218,6 +227,15 @@ pub struct App {
     book: Option<Box<crate::audiobook::BookPlayer>>,
     /// The system media controls (media keys, MPRIS, SMTC, Now Playing).
     media: crate::media::MediaKeys,
+    /// Avatar change in progress or its error (settings screen).
+    profile: ProfileState,
+}
+
+/// The account part of the settings screen.
+#[derive(Debug, Clone, Default)]
+struct ProfileState {
+    busy: bool,
+    error: Option<String>,
 }
 
 /// Where the update check stands.
@@ -265,7 +283,11 @@ impl App {
         crate::updater::cleanup(&install);
         tracing::debug!(?install, "installation");
         let app = App {
-            lang: Lang::detect(),
+            lang: match settings.ui_language {
+                lisek_storage::UiLanguage::Pl => Lang::Pl,
+                lisek_storage::UiLanguage::En => Lang::En,
+                lisek_storage::UiLanguage::Auto => Lang::detect(),
+            },
             screen,
             services,
             storage_error,
@@ -284,6 +306,7 @@ impl App {
             audio: None,
             book: None,
             media: crate::media::MediaKeys::default(),
+            profile: ProfileState::default(),
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -450,8 +473,101 @@ impl App {
                 );
             }
             Message::Settings(change) => {
+                let language = match &change {
+                    crate::settings::Change::UiLanguage(v) => Some(*v),
+                    _ => None,
+                };
                 self.restart_needed |= crate::settings::apply(&mut self.settings, change);
                 self.save_settings();
+                if let Some(language) = language {
+                    self.apply_lang();
+                    // The web panel and other clients follow the account.
+                    if let (Some(code), Some(browser)) = (language.code(), self.browser())
+                        && browser.me.as_ref().map(|m| m.user.ui_language.as_str()) != Some(code)
+                    {
+                        let client = browser.client();
+                        return Task::perform(
+                            async move { client.set_language(code).await },
+                            |r| Message::LanguageSaved(Box::new(r)),
+                        );
+                    }
+                }
+            }
+            Message::LanguageSaved(result) => match *result {
+                Ok(me) => {
+                    if let Some(browser) = self.browser_mut() {
+                        browser.me = Some(me);
+                    }
+                }
+                Err(error) => tracing::warn!(?error, "saving the account language failed"),
+            },
+            Message::PickAvatar => {
+                if self.profile.busy || self.browser().is_none() {
+                    return Task::none();
+                }
+                self.profile = ProfileState {
+                    busy: true,
+                    error: None,
+                };
+                return Task::perform(pick_avatar(), Message::AvatarPicked);
+            }
+            Message::AvatarPicked(result) => {
+                let picked = match result {
+                    Ok(Some(picked)) => picked,
+                    Ok(None) => {
+                        self.profile.busy = false;
+                        return Task::none();
+                    }
+                    Err(key) => {
+                        self.profile = ProfileState {
+                            busy: false,
+                            error: Some(self.t(key).to_owned()),
+                        };
+                        return Task::none();
+                    }
+                };
+                let Some(client) = self.browser().map(|b| b.client()) else {
+                    self.profile.busy = false;
+                    return Task::none();
+                };
+                let (bytes, content_type) = picked;
+                return Task::perform(
+                    async move { client.upload_avatar(bytes, &content_type).await },
+                    |r| Message::AvatarSaved(Box::new(r)),
+                );
+            }
+            Message::AvatarSaved(result) => {
+                self.profile.busy = false;
+                match *result {
+                    Ok(url) => return self.set_avatar(url),
+                    Err(error) => {
+                        self.profile.error = Some(api_error_text(self.lang, &error));
+                    }
+                }
+            }
+            Message::RemoveAvatar => {
+                let Some(client) = self.browser().map(|b| b.client()) else {
+                    return Task::none();
+                };
+                if self.profile.busy {
+                    return Task::none();
+                }
+                self.profile = ProfileState {
+                    busy: true,
+                    error: None,
+                };
+                return Task::perform(async move { client.delete_avatar().await }, |r| {
+                    Message::AvatarRemoved(Box::new(r))
+                });
+            }
+            Message::AvatarRemoved(result) => {
+                self.profile.busy = false;
+                match *result {
+                    Ok(()) => return self.set_avatar(None),
+                    Err(error) => {
+                        self.profile.error = Some(api_error_text(self.lang, &error));
+                    }
+                }
             }
             Message::UpdateChecked(result) => {
                 // Automatic checks repeat every few hours while the app runs.
@@ -910,6 +1026,16 @@ impl App {
     }
 
     fn on_browse(&mut self, message: browse::Message) -> Task<Message> {
+        // Pictures that arrive while another screen is open (the avatar on
+        // the settings screen, covers of the music bar) still go in the cache.
+        if let browse::Message::Image(_) = &message
+            && !matches!(self.screen, Screen::Browse(_))
+        {
+            return match self.stashed.as_mut() {
+                Some(browser) => browser.update(message).map(Message::Browse),
+                None => Task::none(),
+            };
+        }
         let Screen::Browse(browser) = &mut self.screen else {
             return Task::none();
         };
@@ -1189,16 +1315,98 @@ impl App {
         }
     }
 
+    /// The signed-in browser, open or waiting behind another screen.
+    fn browser(&self) -> Option<&Browser> {
+        match &self.screen {
+            Screen::Browse(browser) => Some(browser),
+            _ => self.stashed.as_deref(),
+        }
+    }
+
+    fn browser_mut(&mut self) -> Option<&mut Browser> {
+        match &mut self.screen {
+            Screen::Browse(browser) => Some(browser),
+            _ => self.stashed.as_deref_mut(),
+        }
+    }
+
+    /// The interface language the settings and the account ask for.
+    fn wanted_lang(&self) -> Lang {
+        match self.settings.ui_language {
+            lisek_storage::UiLanguage::Pl => Lang::Pl,
+            lisek_storage::UiLanguage::En => Lang::En,
+            lisek_storage::UiLanguage::Auto => {
+                match self
+                    .browser()
+                    .and_then(|b| b.me.as_ref())
+                    .map(|me| me.user.ui_language.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some(code) if code.starts_with("pl") => Lang::Pl,
+                    Some(code) if code.starts_with("en") => Lang::En,
+                    _ => Lang::detect(),
+                }
+            }
+        }
+    }
+
+    /// Switches every open screen to the wanted language.
+    fn apply_lang(&mut self) {
+        let lang = self.wanted_lang();
+        if lang == self.lang {
+            return;
+        }
+        self.lang = lang;
+        match &mut self.screen {
+            Screen::Browse(browser) => browser.set_lang(lang),
+            Screen::Watch(watch) => watch.set_lang(lang),
+            Screen::Read(reader) => reader.set_lang(lang),
+            _ => {}
+        }
+        if let Some(browser) = &mut self.stashed {
+            browser.set_lang(lang);
+        }
+        if let Some(audio) = &mut self.audio {
+            audio.set_lang(lang);
+        }
+        if let Some(book) = &mut self.book {
+            book.set_lang(lang);
+        }
+    }
+
+    /// Shows a new avatar (or the initial) and loads its picture.
+    fn set_avatar(&mut self, url: Option<String>) -> Task<Message> {
+        let Some(browser) = self.browser_mut() else {
+            return Task::none();
+        };
+        if let Some(me) = &mut browser.me {
+            me.avatar_url = url.clone();
+        }
+        match url {
+            Some(url) => browser
+                .request_images(vec![(url, crate::images::Shape::Square)])
+                .map(Message::Browse),
+            None => Task::none(),
+        }
+    }
+
     fn on_session_checked(&mut self, id: String, result: Result<Me, ApiError>) -> Task<Message> {
         match result {
             Ok(me) if me.user.must_change_password => self.show_password_change(id),
             Ok(me) => {
+                let mut task = Task::none();
                 if let Screen::Browse(browser) = &mut self.screen
                     && browser.server_id == id
                 {
+                    if let Some(url) = me.avatar_url.clone() {
+                        task = browser
+                            .request_images(vec![(url, crate::images::Shape::Square)])
+                            .map(Message::Browse);
+                    }
                     browser.me = Some(me);
                 }
-                Task::none()
+                self.apply_lang();
+                task
             }
             Err(ApiError::Certificate(issue)) => {
                 self.screen = Screen::Certificate {
@@ -1859,11 +2067,12 @@ impl App {
         ]
         .spacing(gap::S3)
         .align_x(Alignment::Center);
-        let mut settings = column![
-            widget::page_title(self.t("nav.settings")),
-            crate::settings::view(self.lang, &self.settings).map(Message::Settings),
-        ]
-        .spacing(gap::S4);
+        let mut settings = column![widget::page_title(self.t("nav.settings"))].spacing(gap::S4);
+        if let Some(profile) = self.profile_view() {
+            settings = settings.push(profile);
+        }
+        settings =
+            settings.push(crate::settings::view(self.lang, &self.settings).map(Message::Settings));
         if self.restart_needed {
             settings = settings.push(
                 text(self.t("settings.restart_needed"))
@@ -1884,6 +2093,90 @@ impl App {
         ]
         .spacing(gap::S6);
         self.content(page)
+    }
+}
+
+impl App {
+    /// The signed-in account: avatar with change and remove buttons.
+    fn profile_view(&self) -> Option<Element<'_, Message>> {
+        let browser = self.browser()?;
+        let me = browser.me.as_ref()?;
+        let mut buttons = row![
+            widget::secondary_button(self.t("profile.change_avatar"))
+                .on_press_maybe((!self.profile.busy).then_some(Message::PickAvatar)),
+        ]
+        .spacing(gap::S2);
+        if me.avatar_url.is_some() {
+            buttons = buttons.push(
+                widget::secondary_button(self.t("profile.remove_avatar"))
+                    .on_press_maybe((!self.profile.busy).then_some(Message::RemoveAvatar)),
+            );
+        }
+        let mut info = column![
+            text(me.user.username.clone())
+                .size(font::LG)
+                .font(widget::semibold()),
+            text(browser.server_name.clone())
+                .size(font::SM)
+                .color(color::TEXT_MUTED),
+            buttons,
+        ]
+        .spacing(gap::S2);
+        if self.profile.busy {
+            info = info.push(widget::muted(self.t("common.loading")));
+        }
+        if let Some(error) = &self.profile.error {
+            info = info.push(text(error.clone()).size(font::SM).color(color::ERROR));
+        }
+        Some(
+            column![
+                widget::section_title(self.t("profile.title")),
+                row![
+                    browse::avatar(browser.image_cache(), me, 72.0).map(Message::Browse),
+                    info
+                ]
+                .spacing(gap::S4)
+                .align_y(Alignment::Center),
+                widget::muted(self.t("profile.avatar_hint")),
+            ]
+            .spacing(gap::S3)
+            .into(),
+        )
+    }
+}
+
+/// Lets the user choose a picture for the avatar (system file dialog).
+/// Errors are i18n keys.
+async fn pick_avatar() -> Result<Option<(Vec<u8>, String)>, &'static str> {
+    /// The server takes up to 10 MB.
+    const MAX: usize = 10 * 1024 * 1024;
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let bytes = file.read().await;
+    if bytes.len() > MAX {
+        return Err("profile.avatar_too_large");
+    }
+    let content_type = image_content_type(&bytes).ok_or("profile.avatar_bad_type")?;
+    Ok(Some((bytes, content_type.to_owned())))
+}
+
+/// The image type of `bytes` from its signature.
+fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
 }
 

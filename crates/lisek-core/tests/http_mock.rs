@@ -521,3 +521,72 @@ async fn music_lists_album_like_and_lyrics() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn playlists_trickplay_language_and_avatar() {
+    let server = lisek_server().await;
+    let pl = "22222222-2222-2222-2222-222222222222";
+    Mock::given(method("PUT"))
+        .and(path(format!("/api/music/playlists/{pl}")))
+        .and(body_partial_json(json!({"track_ids": ["t-2"]})))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/m-1/trickplay"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "interval_seconds": 10, "width": 320, "height": 180, "columns": 10,
+            "rows": 10, "count": 42, "sheets": ["/api/media/m-1/trickplay/0"]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/m-2/trickplay"))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(json!({"error": "trickplay_not_ready"})),
+        )
+        .mount(&server)
+        .await;
+    let mut me = user();
+    me["ui_language"] = json!("en");
+    me["server_language"] = json!("pl");
+    Mock::given(method("PUT"))
+        .and(path("/api/users/me/language"))
+        .and(body_partial_json(json!({"ui_language": "en"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(me))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/users/me/avatar"))
+        .and(wiremock::matchers::header("content-type", "image/png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"avatar_url": "/api/users/u/avatar?v=2"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/users/me/avatar"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"avatar_url": null})))
+        .mount(&server)
+        .await;
+
+    let client = client(&server).with_token(SessionToken::new("tok"));
+    client
+        .update_playlist(pl, None, Some(&["t-2".to_owned()]))
+        .await
+        .unwrap();
+    let manifest = client.trickplay("m-1").await.unwrap().unwrap();
+    assert_eq!(manifest.count, 42);
+    assert_eq!(manifest.tile_at(25.0).map(|t| t.x), Some(640));
+    assert_eq!(client.trickplay("m-2").await.unwrap(), None);
+    let me = client.set_language("en").await.unwrap();
+    assert_eq!(me.user.ui_language, "en");
+    let url = client
+        .upload_avatar(vec![0x89, b'P', b'N', b'G'], "image/png")
+        .await
+        .unwrap();
+    assert_eq!(url.as_deref(), Some("/api/users/u/avatar?v=2"));
+    client.delete_avatar().await.unwrap();
+}

@@ -37,14 +37,16 @@ pub use browse::{
 pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use error::{ApiError, ErrorKind};
-pub use models::{Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User};
+pub use models::{
+    AvatarResponse, Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User,
+};
 pub use music::{
     Album, AlbumDetail, Artist, ArtistDetail, Genre, Lyrics, MusicHeartbeat, MusicQuery, Playlist,
     PlaylistDetail, Track,
 };
 pub use playback::{
     AudioTrack, ClientCapabilities, NextEpisode, PlaybackMode, PlaybackProgress, ProgressAck,
-    ProgressEvent, StartRequest, StartResponse, SubtitleTrack,
+    ProgressEvent, StartRequest, StartResponse, SubtitleTrack, TrickplayManifest, TrickplayTile,
 };
 pub use secrets::{SecretError, SecretStore};
 pub use server::{

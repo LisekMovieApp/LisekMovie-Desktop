@@ -23,6 +23,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "mock-token"
+# Avatar picture (bytes) and the account language; changed by the client.
+PROFILE = {"avatar": None, "avatar_v": 0, "ui_language": "pl"}
 TICKET = "mock-ticket"
 USER = {
     "id": "11111111-1111-1111-1111-111111111111",
@@ -89,6 +91,14 @@ for n, (album, title, native) in enumerate([
 TRACK_BY_ID = {t["id"]: t for t in TRACKS}
 PLAYLISTS = [{"id": "pl-1", "name": "Do pracy", "track_count": 3, "duration_seconds": 18.0,
               "updated_at": "2026-12-01T10:00:00Z", "tracks": ["tr-1", "tr-3", "tr-4"]}]
+
+
+def playlist_counts():
+    for p in PLAYLISTS:
+        p["track_count"] = len(p["tracks"])
+        p["duration_seconds"] = float(sum(TRACK_BY_ID[t].get("duration_seconds") or 0 for t in p["tracks"]))
+
+
 LYRICS = "[00:00.00]Szumi las nad rzeką\n[00:02.00]lisek idzie spać\n[00:04.00]gwiazdy nad polaną"
 
 
@@ -226,7 +236,22 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authed():
             return
         if path == "/api/auth/me":
-            return self.send_json({**USER, "avatar_url": None, "server_language": "pl"})
+            return self.send_json(self.me())
+        m = re.fullmatch(r"/api/users/([^/]+)/avatar", path)
+        if m:
+            if PROFILE["avatar"] is None:
+                return self.error(404, "not_found")
+            return self.bytes_body(PROFILE["avatar"], "image/jpeg")
+        m = re.fullmatch(r"/api/media/([^/]+)/trickplay(?:/(\d+))?", path)
+        if m and m.group(1) in ITEMS:
+            sheet = os.path.join(self.images, "trickplay.jpg")
+            if not os.path.exists(sheet):
+                return self.error(404, "trickplay_not_ready")
+            if m.group(2) is not None:
+                return self.file(sheet, "image/jpeg")
+            # tools: ffmpeg -i clip -vf fps=1/2,scale=160:90,tile=5x5 -frames:v 1 trickplay.jpg
+            return self.send_json({"interval_seconds": 2, "width": 160, "height": 90, "columns": 5, "rows": 5,
+                                   "count": 25, "sheets": [f"/api/media/{m.group(1)}/trickplay/0"]})
         if path == "/api/home":
             return self.send_json({"hero": FILM, "top10": [FILM, SERIES], "recently_added": [FILM, SERIES], "recommended": [], "popular": []})
         if path == "/api/me/list":
@@ -289,6 +314,14 @@ class Handler(BaseHTTPRequestHandler):
             ]})
         return self.error(404, "not_found")
 
+    def me(self):
+        avatar = f"/api/users/{USER['id']}/avatar?v={PROFILE['avatar_v']}" if PROFILE["avatar"] else None
+        return {**USER, "ui_language": PROFILE["ui_language"], "avatar_url": avatar, "server_language": "pl"}
+
+    def raw_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(length) if length else b""
+
     def do_POST(self):
         path = self.path.partition("?")[0]
         if path == "/api/auth/login":
@@ -298,6 +331,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"token": TOKEN, "user": USER})
         if not self.authed():
             return
+        if path == "/api/users/me/avatar":
+            data = self.raw_body()
+            sys.stderr.write(f"mock: avatar upload {len(data)} bytes {self.headers.get('Content-Type')}\n")
+            PROFILE["avatar"], PROFILE["avatar_v"] = data, PROFILE["avatar_v"] + 1
+            return self.send_json({"avatar_url": self.me()["avatar_url"]})
+        if path == "/api/music/playlists":
+            body = self.body()
+            pid = "pl-" + uuid.uuid4().hex[:6]
+            PLAYLISTS.append({"id": pid, "name": body.get("name", ""), "track_count": 0, "duration_seconds": None,
+                              "updated_at": "2026-12-12T10:00:00Z", "tracks": list(body.get("track_ids") or [])})
+            playlist_counts()
+            sys.stderr.write("mock: playlist created " + json.dumps(body) + "\n")
+            return self.send_json({"id": pid}, 201)
+        m = re.fullmatch(r"/api/music/playlists/([^/]+)/tracks", path)
+        if m:
+            p = next((p for p in PLAYLISTS if p["id"] == m.group(1)), None)
+            if p is None:
+                return self.error(404, "not_found")
+            body = self.body()
+            p["tracks"] += [t for t in body.get("track_ids", []) if t in TRACK_BY_ID]
+            playlist_counts()
+            sys.stderr.write(f"mock: playlist {p['id']} add " + json.dumps(body) + "\n")
+            return self.no_content()
         if path == "/api/auth/logout":
             return self.send_json({})
         m = re.fullmatch(r"/api/media/([^/]+)/playback", path)
@@ -379,6 +435,26 @@ class Handler(BaseHTTPRequestHandler):
                                        "fraction": body.get("fraction", 0.0), "finished": bool(body.get("finished")),
                                        "updated_at": "2026-12-08T10:00:00Z"}
             return self.no_content()
+        if path == "/api/users/me/language":
+            body = self.body()
+            sys.stderr.write("mock: language " + json.dumps(body) + "\n")
+            if body.get("ui_language") not in ("pl", "en"):
+                return self.error(400, "invalid_language")
+            PROFILE["ui_language"] = body["ui_language"]
+            return self.send_json(self.me())
+        m = re.fullmatch(r"/api/music/playlists/([^/]+)", path)
+        if m:
+            p = next((p for p in PLAYLISTS if p["id"] == m.group(1)), None)
+            if p is None:
+                return self.error(404, "not_found")
+            body = self.body()
+            if body.get("name") is not None:
+                p["name"] = body["name"]
+            if body.get("track_ids") is not None:
+                p["tracks"] = [t for t in body["track_ids"] if t in TRACK_BY_ID]
+            playlist_counts()
+            sys.stderr.write(f"mock: playlist {p['id']} update " + json.dumps(body) + "\n")
+            return self.no_content()
         m = re.fullmatch(r"/api/music/tracks/([^/]+)/like", path)
         if m and m.group(1) in TRACK_BY_ID:
             TRACK_BY_ID[m.group(1)]["liked"] = bool(self.body().get("liked"))
@@ -400,8 +476,11 @@ class Handler(BaseHTTPRequestHandler):
         """Music routes; returns True when it answered."""
         m = re.fullmatch(r"/api/music/lib-music/(albums|artists|tracks|genres)", path)
         if m:
-            q = dict(p.split("=", 1) for p in query.split("&") if "=" in p).get("q", "").lower()
-            match = lambda text: q in text.lower()
+            params = {k: urllib.parse.unquote_plus(v) for k, v in (p.split("=", 1) for p in query.split("&") if "=" in p)}
+            q = params.get("q", "").lower()
+            genre = params.get("genre")
+            # Every album is "Ambient"; other genres are empty.
+            match = lambda text: q in text.lower() and genre in (None, "Ambient")
             kind = m.group(1)
             if kind == "albums":
                 self.send_json([a for a in ALBUMS if match(a["title"] + a["artist"])])
@@ -410,7 +489,8 @@ class Handler(BaseHTTPRequestHandler):
             elif kind == "tracks":
                 self.send_json([t for t in TRACKS if match(t["title"] + t["artist"])])
             else:
-                self.send_json([{"name": "Ambient", "album_count": 2, "track_count": 4}])
+                self.send_json([{"name": "Ambient", "album_count": 2, "track_count": 4},
+                                {"name": "Jazz", "album_count": 0, "track_count": 0}])
             return True
         m = re.fullmatch(r"/api/music/albums/([^/]+)(/cover)?", path)
         if m:
@@ -563,6 +643,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self.authed():
             return
+        if self.path == "/api/users/me/avatar":
+            PROFILE["avatar"] = None
+            sys.stderr.write("mock: avatar removed\n")
+            return self.send_json({"avatar_url": None})
+        m = re.fullmatch(r"/api/music/playlists/([^/]+)", self.path)
+        if m:
+            before = len(PLAYLISTS)
+            PLAYLISTS[:] = [p for p in PLAYLISTS if p["id"] != m.group(1)]
+            sys.stderr.write(f"mock: playlist deleted {m.group(1)}\n")
+            return self.no_content() if len(PLAYLISTS) < before else self.error(404, "not_found")
         m = re.fullmatch(r"/api/audiobooks/bookmarks/([^/]+)", self.path)
         if m:
             before = len(AB_BOOKMARKS)

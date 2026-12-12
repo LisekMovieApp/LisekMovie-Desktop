@@ -108,6 +108,11 @@ impl std::fmt::Debug for BookPlayer {
 }
 
 impl BookPlayer {
+    /// Changes the interface language.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+    }
+
     /// Starts playing `detail` at book second `start`.
     pub fn new(
         lang: Lang,

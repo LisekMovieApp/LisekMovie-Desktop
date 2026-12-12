@@ -201,6 +201,18 @@ impl Browser {
         self.images(paths)
     }
 
+    /// Changes the interface language of every page.
+    pub fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+        for page in std::iter::once(&mut self.page).chain(self.history.iter_mut()) {
+            match page {
+                Page::Music(music) => music.set_lang(lang),
+                Page::Books(books) => books.set_lang(lang),
+                _ => {}
+            }
+        }
+    }
+
     /// The image cache of this server.
     pub fn image_cache(&self) -> &Images {
         &self.images
@@ -488,7 +500,8 @@ impl Browser {
             return Task::batch([self.go(Page::Books(Box::new(page))), task]);
         }
         if library.library_type == "music" {
-            let (page, task) = crate::music::MusicPage::open(self.client.clone(), library);
+            let (page, task) =
+                crate::music::MusicPage::open(self.lang, self.client.clone(), library);
             let task = task.map(Message::Music);
             if matches!(
                 self.page,
@@ -1229,11 +1242,20 @@ impl Browser {
         ]
         .align_x(Alignment::End);
 
+        let picture: Element<'_, Message> = match &self.me {
+            Some(me) => button(avatar(&self.images, me, 32.0))
+                .padding(0)
+                .style(style::button_nav(false))
+                .on_press(Message::About)
+                .into(),
+            None => Space::new().width(Length::Shrink).into(),
+        };
         row![
             logo,
             tabs,
             widget::icon_button(Icon::Search).on_press(Message::OpenSearch),
             account,
+            picture,
             widget::icon_button(Icon::Settings).on_press(Message::About),
             widget::icon_button(Icon::Tv).on_press(Message::SwitchServer),
             widget::icon_button(Icon::Logout).on_press(Message::Logout),
@@ -2495,6 +2517,38 @@ fn carousel<'a>(cards: impl Iterator<Item = Element<'a, Message>>) -> Element<'a
 }
 
 /// `/api/people/{id}/image`.
+/// The account's picture, or its initial on gold, in a circle.
+pub fn avatar<'a>(images: &'a Images, me: &Me, px: f32) -> Element<'a, Message> {
+    if let Some(picture) = me.avatar_url.as_deref().and_then(|url| images.get(url)) {
+        return image(picture.handle.clone())
+            .content_fit(ContentFit::Cover)
+            .width(Length::Fixed(px))
+            .height(Length::Fixed(px))
+            .border_radius(px / 2.0)
+            .into();
+    }
+    let initial = me
+        .user
+        .username
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    container(
+        text(initial)
+            .size(px * 0.45)
+            .font(widget::semibold())
+            .color(color::TEXT_ON_GOLD),
+    )
+    .center(Length::Fixed(px))
+    .style(move |_| container::Style {
+        background: Some(iced::Background::Color(color::GOLD)),
+        border: iced::Border::default().rounded(px / 2.0),
+        ..container::Style::default()
+    })
+    .into()
+}
+
 fn person_image(id: &str) -> String {
     format!("/api/people/{id}/image")
 }
