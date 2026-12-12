@@ -116,6 +116,10 @@ pub struct Settings {
     pub reader_font_size: f32,
     /// Interface language.
     pub ui_language: UiLanguage,
+    /// Subtitle size in the player: 0 small, 1 medium, 2 large.
+    pub subtitle_size: u8,
+    /// Box behind subtitles: 0 none, then 25, 50, 75, 100 % (1 to 4).
+    pub subtitle_background: u8,
 }
 
 /// Smallest and largest text size of the e-book reader.
@@ -136,6 +140,8 @@ impl Default for Settings {
             auto_update: true,
             reader_font_size: 19.0,
             ui_language: UiLanguage::Auto,
+            subtitle_size: 1,
+            subtitle_background: 1,
         }
     }
 }

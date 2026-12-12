@@ -1794,6 +1794,7 @@ impl Browser {
             Message::Play(crate::watch::PlayRequest {
                 item_id: item.id.clone(),
                 title: item.title.clone(),
+                subheading: item.year.map(|y| y.to_string()),
                 ..Default::default()
             })
         };
@@ -2637,6 +2638,17 @@ impl Browser {
                 .style(style::container_chip),
             );
         }
+        // Web "Koniec o 0:02": now plus the film's length.
+        if let Some(minutes) = details
+            .and_then(|d| d.runtime_minutes)
+            .filter(|m| *m > 0 && !item.is_series())
+        {
+            let end = chrono::Local::now() + chrono::Duration::minutes(minutes);
+            chips = chips.push(info_chip(
+                self.t("details.ends_at")
+                    .replace("{time}", &end.format("%-H:%M").to_string()),
+            ));
+        }
         heading = heading.push(
             container(chips.wrap().vertical_spacing(gap::S2)).padding(Padding::ZERO.top(gap::S2)),
         );
@@ -2651,6 +2663,7 @@ impl Browser {
                     from_start,
                     audio: state.audio_pick,
                     subtitle: state.subtitle_pick.clone(),
+                    subheading: item.year.map(|y| y.to_string()),
                     ..Default::default()
                 })
             };
@@ -3114,6 +3127,7 @@ impl Browser {
                 title: title.clone(),
                 from_start: false,
                 start_at: None,
+                subheading: Some(meta.join(" · ")).filter(|m| !m.is_empty()),
                 ..Default::default()
             }));
         let download = self.episode_download(series, season, episode);

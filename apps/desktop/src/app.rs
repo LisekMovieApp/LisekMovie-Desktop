@@ -1435,10 +1435,30 @@ impl App {
             return Task::none();
         };
         let stop = watch.stop().map(Message::Watch);
+        let mut changed = false;
         if let Some(volume) = watch.volume()
             && (volume - self.settings.volume).abs() > 0.5
         {
             self.settings.volume = volume;
+            changed = true;
+        }
+        // Picked in the player, kept for the next video.
+        let (size, back) = watch.subtitle_style();
+        if (size, back)
+            != (
+                self.settings.subtitle_size,
+                self.settings.subtitle_background,
+            )
+        {
+            self.settings.subtitle_size = size;
+            self.settings.subtitle_background = back;
+            changed = true;
+        }
+        if !offline && watch.quality() != self.settings.quality {
+            self.settings.quality = watch.quality();
+            changed = true;
+        }
+        if changed {
             self.save_settings();
         }
         let Screen::Watch(_) = &self.screen else {

@@ -4,7 +4,7 @@
 use iced::widget::{Row, button, column, row, text, toggler};
 use iced::{Alignment, Element, Length, Padding};
 
-use lisek_storage::{Quality, RendererChoice, Settings, SubtitleMode, UiLanguage};
+use lisek_storage::{RendererChoice, Settings, UiLanguage};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{style, widget};
 
@@ -13,8 +13,6 @@ use crate::i18n::{Lang, tr};
 /// A change of one setting.
 #[derive(Debug, Clone)]
 pub enum Change {
-    SubtitleMode(SubtitleMode),
-    Quality(Quality),
     HardwareDecoding(bool),
     AutoplayNext(bool),
     Renderer(RendererChoice),
@@ -27,8 +25,6 @@ pub enum Change {
 /// Applies a change. Returns whether it only takes effect after a restart.
 pub fn apply(settings: &mut Settings, change: Change) -> bool {
     match change {
-        Change::SubtitleMode(v) => settings.subtitle_mode = v,
-        Change::Quality(v) => settings.quality = v,
         Change::HardwareDecoding(v) => settings.hardware_decoding = v,
         Change::AutoplayNext(v) => settings.autoplay_next = v,
         Change::Renderer(v) => {
@@ -46,33 +42,9 @@ pub fn apply(settings: &mut Settings, change: Change) -> bool {
 /// The playback card of the settings screen.
 pub fn playback<'a>(lang: Lang, settings: &'a Settings) -> Element<'a, Change> {
     let t = |key| tr(lang, key);
-    let subtitles = choices(
-        t("settings.subtitles"),
-        [
-            (SubtitleMode::Auto, t("settings.subs_auto")),
-            (SubtitleMode::Always, t("settings.subs_always")),
-            (SubtitleMode::ForcedOnly, t("settings.subs_forced")),
-            (SubtitleMode::Off, t("settings.subs_off")),
-        ],
-        settings.subtitle_mode,
-        Change::SubtitleMode,
-    );
-    let quality = choices(
-        t("settings.quality"),
-        [
-            (Quality::Original, t("settings.quality_original")),
-            (Quality::P1080, "1080p"),
-            (Quality::P720, "720p"),
-            (Quality::P480, "480p"),
-        ],
-        settings.quality,
-        Change::Quality,
-    );
-    // Audio and subtitle tracks are picked on the film's page (owner's
-    // call: once is enough); the stored language lists stay as defaults.
+    // Quality, tracks and subtitle look are picked in the player itself
+    // (owner's call); only these two stay here.
     column![
-        subtitles,
-        quality,
         switch(
             t("settings.autoplay_next"),
             settings.autoplay_next,
@@ -178,8 +150,8 @@ mod tests {
     #[test]
     fn renderer_change_needs_restart() {
         let mut s = Settings::default();
-        assert!(!apply(&mut s, Change::Quality(Quality::P720)));
-        assert_eq!(s.quality, Quality::P720);
+        assert!(!apply(&mut s, Change::AutoplayNext(false)));
+        assert!(!s.autoplay_next);
         assert!(apply(&mut s, Change::Renderer(RendererChoice::Software)));
         assert!(!apply(&mut s, Change::Renderer(RendererChoice::Software)));
     }

@@ -37,6 +37,8 @@ tar = { version = "0.4", default-features = false }
 # Avatar picture: native file dialog (Linux: XDG desktop portal, no GTK).
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+# Player: "ends at" in local time.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [lints]
 workspace = true

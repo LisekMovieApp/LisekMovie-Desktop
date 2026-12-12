@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Column, Row, Space, button, column, container, image, mouse_area, row, slider, stack, text,
+    Column, Space, button, column, container, image, mouse_area, row, slider, stack, text,
 };
 use iced::{
     Alignment, Background, Color, ContentFit, Element, Length, Padding, Subscription, Task,
@@ -53,6 +53,8 @@ pub struct PlayRequest {
     /// Subtitle picked on the detail page: a track id, or empty for none;
     /// `None`: the server's choice.
     pub subtitle: Option<String>,
+    /// Line under the title in the player (year, episode).
+    pub subheading: Option<String>,
 }
 
 /// Messages of the player screen.
@@ -80,6 +82,11 @@ pub enum Message {
     Volume(f32),
     ToggleMute,
     ToggleMenu(Menu),
+    CloseMenu,
+    /// Subtitle size: 0 small, 1 medium, 2 large.
+    SubtitleSize(u8),
+    /// Box behind subtitles: 0 none to 4 (100 %).
+    SubtitleBackground(u8),
     SelectAudio(i64),
     SelectSubtitle(Option<i64>),
     AddSubtitle(String),
@@ -162,9 +169,9 @@ pub struct Started {
 /// Open track menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
-    Audio,
+    /// Audio and subtitles.
     Subtitles,
-    Chapters,
+    /// Quality, subtitle look, chapters.
     Quality,
 }
 
@@ -203,6 +210,9 @@ pub struct Watch {
     next_deadline: Option<Instant>,
     seek_preview: Option<f32>,
     menu: Option<Menu>,
+    /// Subtitle look (settings `subtitle_size`, `subtitle_background`).
+    sub_size: u8,
+    sub_back: u8,
     last_motion: Instant,
     fullscreen: bool,
     /// External subtitles already handed to mpv (server track ids).
@@ -337,6 +347,8 @@ impl Watch {
             next_deadline: None,
             seek_preview: None,
             menu: None,
+            sub_size: settings.subtitle_size.min(2),
+            sub_back: settings.subtitle_background.min(4),
             last_motion: Instant::now(),
             fullscreen: false,
             added_subtitles: Vec::new(),
@@ -351,6 +363,7 @@ impl Watch {
             preview: None,
         };
         watch.resize(size);
+        watch.apply_subtitle_style();
         if watch.player.is_none() {
             return (watch, Task::none());
         }
@@ -394,6 +407,8 @@ impl Watch {
             next_deadline: None,
             seek_preview: None,
             menu: None,
+            sub_size: settings.subtitle_size.min(2),
+            sub_back: settings.subtitle_background.min(4),
             last_motion: Instant::now(),
             fullscreen: false,
             added_subtitles: Vec::new(),
@@ -408,6 +423,7 @@ impl Watch {
             preview: None,
         };
         watch.resize(size);
+        watch.apply_subtitle_style();
         if let Some(player) = &mut watch.player
             && let Err(error) = player.load(&path.to_string_lossy(), start)
         {
@@ -471,8 +487,38 @@ impl Watch {
             title: next.title.clone(),
             from_start: false,
             start_at: None,
+            subheading: Some(format!("S{}:E{}", next.season, next.episode)),
             ..Default::default()
         })
+    }
+
+    /// Quality the user left the player at (kept for the next video).
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    /// Subtitle size and background the user left the player at.
+    pub fn subtitle_style(&self) -> (u8, u8) {
+        (self.sub_size, self.sub_back)
+    }
+
+    /// Size (`sub-scale`) and the box behind subtitles (web "Tło napisów").
+    fn apply_subtitle_style(&self) {
+        let Some(player) = &self.player else {
+            return;
+        };
+        let scale = ["0.8", "1.0", "1.3"][usize::from(self.sub_size.min(2))];
+        let _ = player.set_property("sub-scale", scale);
+        if self.sub_back == 0 {
+            let _ = player.set_property("sub-border-style", "outline-and-shadow");
+            let _ = player.set_property("sub-outline-color", "#FF000000");
+            let _ = player.set_property("sub-back-color", "#00000000");
+        } else {
+            let alpha = [0x40, 0x80, 0xbf, 0xff][usize::from(self.sub_back.min(4) - 1)];
+            let _ = player.set_property("sub-border-style", "opaque-box");
+            let _ = player.set_property("sub-back-color", &format!("#{alpha:02X}000000"));
+            let _ = player.set_property("sub-outline-color", &format!("#{alpha:02X}000000"));
+        }
     }
 
     /// Volume the user left the player at, once a player ran.
@@ -726,6 +772,20 @@ impl Watch {
                 self.menu = (self.menu != Some(menu)).then_some(menu);
                 Task::none()
             }
+            Message::CloseMenu => {
+                self.menu = None;
+                Task::none()
+            }
+            Message::SubtitleSize(size) => {
+                self.sub_size = size.min(2);
+                self.apply_subtitle_style();
+                Task::none()
+            }
+            Message::SubtitleBackground(back) => {
+                self.sub_back = back.min(4);
+                self.apply_subtitle_style();
+                Task::none()
+            }
             Message::SelectAudio(id) => {
                 self.menu = None;
                 if let Some(player) = &mut self.player {
@@ -769,6 +829,12 @@ impl Watch {
     /// position (after a quality change).
     fn restart(&mut self) -> Task<Message> {
         let position = self.status.position.map(|p| p.as_secs_f64());
+        // Unload the old stream first: the stop report ends its server
+        // session, and mpv would report the cut stream as "loading failed"
+        // (seen when switching quality).
+        if let Some(player) = &mut self.player {
+            let _ = player.stop();
+        }
         let stop = if self.finished {
             Task::none()
         } else {
@@ -781,7 +847,8 @@ impl Watch {
         self.next_deadline = None;
         self.added_subtitles.clear();
         self.error = None;
-        Task::batch([stop, self.start(position.or(Some(0.0)))])
+        // The new session only after the old one is closed on the server.
+        stop.chain(self.start(position.or(Some(0.0))))
     }
 
     /// Duration of the media, as far as it is known.
@@ -987,6 +1054,9 @@ impl Watch {
             return report;
         }
         match event {
+            // While a new stream is being asked for, errors belong to the
+            // old one.
+            PlayerEvent::Error(_) if self.session.is_none() && !self.is_offline() => Task::none(),
             PlayerEvent::Error(message) => {
                 self.error = Some(format!("{} {message}", self.t("player.failed")));
                 Task::none()
@@ -1168,19 +1238,29 @@ impl Watch {
         };
 
         let top = container(
-            row![
-                control(Icon::Back, 28.0, false, Message::Close),
-                text(self.display_title())
-                    .size(font::XL2)
-                    .font(iced::Font {
-                        weight: iced::font::Weight::Bold,
-                        ..iced::Font::DEFAULT
-                    })
-                    .color(color::TEXT_STRONG)
-                    .wrapping(text::Wrapping::None),
-            ]
+            row![control(Icon::Back, 28.0, false, Message::Close), {
+                let mut heading = column![
+                    text(self.display_title())
+                        .size(font::XL2)
+                        .font(iced::Font {
+                            weight: iced::font::Weight::Bold,
+                            ..iced::Font::DEFAULT
+                        })
+                        .color(color::TEXT_STRONG)
+                        .wrapping(text::Wrapping::None),
+                ];
+                if let Some(sub) = self.request.subheading.as_deref() {
+                    heading = heading.push(
+                        text(sub.to_owned())
+                            .size(font::BASE)
+                            .color(color::TEXT_PRIMARY)
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
+                heading
+            },]
             .spacing(gap::S3)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Start),
         )
         .padding(Padding::from([gap::S6, gap::S8]).bottom(80.0))
         .width(Length::Fill)
@@ -1246,6 +1326,12 @@ impl Watch {
                 .color(color::TEXT_PRIMARY),
             )
             .padding(Padding::ZERO.left(gap::S2)),
+            container(
+                text(self.ends_at(duration.saturating_sub(position)))
+                    .size(font::BASE)
+                    .color(color::TEXT_BODY),
+            )
+            .padding(Padding::ZERO.left(gap::S2)),
             Space::new().width(Length::Fill),
         ]
         .spacing(gap::S1)
@@ -1253,29 +1339,21 @@ impl Watch {
         if self.next.is_some() {
             bar = bar.push(control(Icon::Next, 28.0, false, Message::PlayNext));
         }
-        // Web: one button for audio and subtitles, one for the rest.
-        let tracks_open = matches!(self.menu, Some(Menu::Audio | Menu::Subtitles));
-        let settings_open = matches!(self.menu, Some(Menu::Quality | Menu::Chapters));
+        // Web: one button for audio and subtitles, one for the settings.
+        let tracks_open = self.menu == Some(Menu::Subtitles);
+        let settings_open = self.menu == Some(Menu::Quality);
         bar = bar.push(control(
             Icon::Subtitles,
             28.0,
             tracks_open,
             Message::ToggleMenu(Menu::Subtitles),
         ));
-        let has_settings = !self.is_offline() || !self.chapters.is_empty();
-        if has_settings {
-            let first = if self.is_offline() {
-                Menu::Chapters
-            } else {
-                Menu::Quality
-            };
-            bar = bar.push(control(
-                Icon::Tune,
-                28.0,
-                settings_open,
-                Message::ToggleMenu(first),
-            ));
-        }
+        bar = bar.push(control(
+            Icon::Tune,
+            28.0,
+            settings_open,
+            Message::ToggleMenu(Menu::Quality),
+        ));
         bar = bar.push(control(
             if self.fullscreen {
                 Icon::FullscreenExit
@@ -1290,21 +1368,13 @@ impl Watch {
         // Always the same children, so the seek bar and the buttons keep
         // their widget state (hover, press) when a menu opens or closes.
         let menu: Element<'_, Message> = if tracks_open {
-            let mut panes = Row::new().spacing(gap::S2);
-            if self.status.tracks(TrackKind::Audio).count() > 1 {
-                panes = panes.push(self.titled_menu("details.audio", Menu::Audio));
-            }
-            panes = panes.push(self.titled_menu("details.subtitles", Menu::Subtitles));
-            container(panes).align_right(Length::Fill).into()
+            container(self.panel("player.tracks", self.tracks_body()))
+                .align_right(Length::Fill)
+                .into()
         } else if settings_open {
-            let mut panes = Row::new().spacing(gap::S2);
-            if !self.is_offline() {
-                panes = panes.push(self.titled_menu("settings.quality", Menu::Quality));
-            }
-            if !self.chapters.is_empty() {
-                panes = panes.push(self.titled_menu("item.chapters", Menu::Chapters));
-            }
-            container(panes).align_right(Length::Fill).into()
+            container(self.panel("player.settings", self.settings_body()))
+                .align_right(Length::Fill)
+                .into()
         } else {
             Space::new().height(Length::Shrink).into()
         };
@@ -1325,9 +1395,243 @@ impl Watch {
             .into()
     }
 
-    /// A track menu with its heading (web `TrackMenu` sections).
-    fn titled_menu(&self, key: &'static str, menu: Menu) -> Element<'_, Message> {
-        self.track_menu_with(Some(self.t(key)), menu)
+    /// "Zakończenie o 21:47": now plus what is left, in local time.
+    fn ends_at(&self, left: Duration) -> String {
+        if left.is_zero() {
+            return String::new();
+        }
+        let end = chrono::Local::now()
+            + chrono::Duration::from_std(left).unwrap_or_else(|_| chrono::Duration::zero());
+        self.t("player.ends_at")
+            .replace("{time}", &end.format("%H:%M").to_string())
+    }
+
+    /// A player menu (web `TrackMenu`): heading with a close button, then
+    /// the body.
+    fn panel<'a>(&self, key: &'static str, body: Element<'a, Message>) -> Element<'a, Message> {
+        let close = button(
+            container(widget::icon(Icon::Close, 20.0, color::TEXT_STRONG))
+                .center(Length::Fixed(40.0)),
+        )
+        .padding(0)
+        .style(lisek_ui::theme::style::button_player)
+        .on_press(Message::CloseMenu);
+        let header = row![
+            text(self.t(key))
+                .size(font::LG)
+                .font(widget::semibold())
+                .color(color::TEXT_STRONG)
+                .width(Length::Fill),
+            close,
+        ]
+        .align_y(Alignment::Center)
+        .padding(Padding::from([gap::S2, 20.0]));
+        // Room for the top bar, the bottom fade and the two control rows.
+        let max_height = (self.size.1 - 400.0).max(180.0);
+        container(column![
+            header,
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+                .style(lisek_ui::theme::style::container_tab_line_dim),
+            widget::vertical_scroll(container(body).padding(gap::S4)).height(Length::Shrink),
+        ])
+        .width(Length::Fixed(600.0))
+        .max_height(max_height)
+        .style(lisek_ui::theme::style::container_player_panel)
+        .into()
+    }
+
+    /// Small capitals heading of a menu section.
+    fn section_heading<'a>(&self, key: &'static str) -> Element<'a, Message> {
+        container(
+            text(self.t(key).to_uppercase())
+                .size(font::XS)
+                .font(widget::semibold())
+                .color(color::TEXT_MUTED),
+        )
+        .padding(Padding::from([gap::S1, gap::S3]))
+        .into()
+    }
+
+    /// Audio tracks and subtitles, side by side.
+    fn tracks_body(&self) -> Element<'_, Message> {
+        let mut audio = column![self.section_heading("details.audio")].spacing(2);
+        let audio_tracks: Vec<_> = self.status.tracks(TrackKind::Audio).collect();
+        if audio_tracks.len() > 1 {
+            for track in audio_tracks {
+                let (name, detail) = track_name(self.lang, track);
+                audio = audio.push(option_line_with(
+                    name,
+                    detail,
+                    Some(track.id) == self.status.audio,
+                    Message::SelectAudio(track.id),
+                ));
+            }
+        } else {
+            audio = audio.push(
+                container(widget::muted(self.t("player.no_tracks")))
+                    .padding(Padding::from([gap::S2, gap::S3])),
+            );
+        }
+        let mut subs = column![
+            self.section_heading("details.subtitles"),
+            option_line(
+                self.t("player.subtitles_off").to_owned(),
+                self.status.subtitle.is_none(),
+                Message::SelectSubtitle(None),
+            ),
+        ]
+        .spacing(2);
+        for track in self.status.tracks(TrackKind::Subtitle) {
+            let (name, detail) = track_name(self.lang, track);
+            subs = subs.push(option_line_with(
+                name,
+                detail,
+                Some(track.id) == self.status.subtitle,
+                Message::SelectSubtitle(Some(track.id)),
+            ));
+        }
+        // External files next to the video that mpv does not have yet.
+        if let Some(session) = &self.session {
+            for track in session
+                .subtitle_tracks
+                .iter()
+                .filter(|t| t.external && t.url.is_some() && !self.added_subtitles.contains(&t.id))
+            {
+                let label = track
+                    .title
+                    .clone()
+                    .or_else(|| track.language.clone())
+                    .unwrap_or_else(|| track.id.clone());
+                subs = subs.push(option_line(
+                    format!("{label} ({})", self.t("player.external")),
+                    false,
+                    Message::AddSubtitle(track.id.clone()),
+                ));
+            }
+        }
+        row![audio.width(Length::Fill), subs.width(Length::Fill)]
+            .spacing(gap::S4)
+            .into()
+    }
+
+    /// Quality tiles, subtitle size and background, chapters.
+    fn settings_body(&self) -> Element<'_, Message> {
+        use lisek_ui::theme::style;
+        let mut body = column![].spacing(20.0);
+        if !self.is_offline() {
+            let tile = |quality: Quality, hint: String| {
+                button(
+                    column![
+                        text(quality_label(self.lang, quality))
+                            .size(font::SM)
+                            .font(widget::semibold()),
+                        text(hint).size(11.0).color(color::TEXT_MUTED),
+                    ]
+                    .spacing(2),
+                )
+                .padding(Padding::from([gap::S2, gap::S3]))
+                .width(Length::Fill)
+                .height(Length::Fixed(68.0))
+                .style(style::button_tile(quality == self.quality))
+                .on_press(Message::SelectQuality(quality))
+            };
+            body = body.push(
+                column![
+                    self.section_heading("player.quality"),
+                    row![
+                        tile(
+                            Quality::Original,
+                            self.t("player.quality_original_hint").to_owned()
+                        ),
+                        tile(Quality::P1080, "8 Mb/s".to_owned()),
+                        tile(Quality::P720, "4 Mb/s".to_owned()),
+                        tile(Quality::P480, "2 Mb/s".to_owned()),
+                    ]
+                    .spacing(gap::S1),
+                ]
+                .spacing(gap::S2),
+            );
+        }
+        let size_tile = |size: u8, px: f32| {
+            button(
+                container(text("Aa").size(px).font(widget::semibold()))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fixed(44.0)),
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .style(style::button_tile_white(self.sub_size == size))
+            .on_press(Message::SubtitleSize(size))
+        };
+        body = body.push(
+            column![
+                self.section_heading("player.subtitle_size"),
+                row![size_tile(0, 13.0), size_tile(1, 17.0), size_tile(2, 22.0)].spacing(gap::S2),
+            ]
+            .spacing(gap::S2),
+        );
+        let back_tile = |back: u8| {
+            let alpha = [0.0, 0.25, 0.5, 0.75, 1.0][usize::from(back)];
+            let sample = container(text("Aa").size(12.0).font(widget::semibold()))
+                .padding(Padding::from([1.0, 5.0]))
+                .style(move |_: &iced::Theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, alpha))),
+                    border: iced::Border {
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.4),
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..container::Style::default()
+                });
+            button(
+                column![
+                    sample,
+                    text(format!("{}%", (alpha * 100.0) as u32)).size(11.0)
+                ]
+                .spacing(gap::S1)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            )
+            .padding(Padding::from([gap::S2, 0.0]))
+            .width(Length::Fill)
+            .style(style::button_tile(self.sub_back == back))
+            .on_press(Message::SubtitleBackground(back))
+        };
+        body = body.push(
+            column![
+                self.section_heading("player.subtitle_background"),
+                row![
+                    back_tile(0),
+                    back_tile(1),
+                    back_tile(2),
+                    back_tile(3),
+                    back_tile(4)
+                ]
+                .spacing(gap::S1),
+            ]
+            .spacing(gap::S2),
+        );
+        if !self.chapters.is_empty() {
+            let now = self.status.position.unwrap_or_default().as_secs_f64();
+            let current = self.chapters.iter().rposition(|c| c.start_seconds <= now);
+            let mut list = column![self.section_heading("item.chapters")].spacing(2);
+            for (i, chapter) in self.chapters.iter().enumerate() {
+                let name = chapter
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| format!("{} {}", self.t("item.chapter"), chapter.index + 1));
+                list = list.push(option_line(
+                    format!(
+                        "{}  {name}",
+                        format_time(Duration::from_secs_f64(chapter.start_seconds.max(0.0)))
+                    ),
+                    current == Some(i),
+                    Message::SeekChapter(chapter.start_seconds),
+                ));
+            }
+            body = body.push(list);
+        }
+        body.into()
     }
 
     /// The thumbnail above the seek bar, under the pointer.
@@ -1368,104 +1672,6 @@ impl Watch {
 
     fn display_title(&self) -> String {
         self.request.title.clone()
-    }
-
-    fn track_menu_with(&self, heading: Option<&'static str>, menu: Menu) -> Element<'_, Message> {
-        let mut items = Column::new().spacing(gap::S1).width(Length::Fixed(300.0));
-        if let Some(heading) = heading {
-            items = items.push(
-                container(
-                    text(heading)
-                        .size(font::XS)
-                        .font(widget::semibold())
-                        .color(color::TEXT_MUTED),
-                )
-                .padding(Padding::from([gap::S1, gap::S2])),
-            );
-        }
-        let entry = |label: String, selected: bool, message: Message| {
-            button(text(label).size(font::SM))
-                .width(Length::Fill)
-                .style(lisek_ui::theme::style::button_row(selected))
-                .on_press(message)
-        };
-        match menu {
-            Menu::Quality => {
-                for quality in [
-                    Quality::Original,
-                    Quality::P1080,
-                    Quality::P720,
-                    Quality::P480,
-                ] {
-                    items = items.push(entry(
-                        quality_label(self.lang, quality),
-                        quality == self.quality,
-                        Message::SelectQuality(quality),
-                    ));
-                }
-            }
-            Menu::Chapters => {
-                let now = self.status.position.unwrap_or_default().as_secs_f64();
-                let current = self.chapters.iter().rposition(|c| c.start_seconds <= now);
-                for (i, chapter) in self.chapters.iter().enumerate() {
-                    let name = chapter.title.clone().unwrap_or_else(|| {
-                        format!("{} {}", self.t("item.chapter"), chapter.index + 1)
-                    });
-                    items = items.push(entry(
-                        format!(
-                            "{}  {name}",
-                            format_time(Duration::from_secs_f64(chapter.start_seconds.max(0.0)))
-                        ),
-                        current == Some(i),
-                        Message::SeekChapter(chapter.start_seconds),
-                    ));
-                }
-            }
-            Menu::Audio => {
-                for track in self.status.tracks(TrackKind::Audio) {
-                    items = items.push(entry(
-                        track_label(self.lang, track),
-                        Some(track.id) == self.status.audio,
-                        Message::SelectAudio(track.id),
-                    ));
-                }
-            }
-            Menu::Subtitles => {
-                items = items.push(entry(
-                    self.t("player.subtitles_off").to_owned(),
-                    self.status.subtitle.is_none(),
-                    Message::SelectSubtitle(None),
-                ));
-                for track in self.status.tracks(TrackKind::Subtitle) {
-                    items = items.push(entry(
-                        track_label(self.lang, track),
-                        Some(track.id) == self.status.subtitle,
-                        Message::SelectSubtitle(Some(track.id)),
-                    ));
-                }
-                // External files next to the video that mpv does not have yet.
-                if let Some(session) = &self.session {
-                    for track in session.subtitle_tracks.iter().filter(|t| {
-                        t.external && t.url.is_some() && !self.added_subtitles.contains(&t.id)
-                    }) {
-                        let label = track
-                            .title
-                            .clone()
-                            .or_else(|| track.language.clone())
-                            .unwrap_or_else(|| track.id.clone());
-                        items = items.push(entry(
-                            format!("{label} ({})", self.t("player.external")),
-                            false,
-                            Message::AddSubtitle(track.id.clone()),
-                        ));
-                    }
-                }
-            }
-        }
-        container(items)
-            .padding(gap::S2)
-            .style(lisek_ui::theme::style::container_raised)
-            .into()
     }
 
     fn next_card<'a>(&self, next: &'a NextEpisode) -> Element<'a, Message> {
@@ -1517,25 +1723,94 @@ fn quality_label(lang: Lang, quality: Quality) -> String {
     }
 }
 
-fn track_label(lang: Lang, track: &lisek_player::Track) -> String {
-    let mut parts = Vec::new();
-    if let Some(title) = track.title.as_deref().filter(|t| !t.is_empty()) {
-        parts.push(title.to_owned());
-    }
-    if let Some(language) = track.language.as_deref().filter(|l| !l.is_empty()) {
-        parts.push(language.to_owned());
-    }
-    if let Some(codec) = track.codec.as_deref() {
-        parts.push(codec.to_owned());
-    }
-    if track.forced {
-        parts.push(tr(lang, "player.forced").to_owned());
-    }
-    if parts.is_empty() {
-        format!("#{}", track.id)
+/// A line of a player menu: gold check when picked (web `TrackMenu`).
+fn option_line<'a>(label: String, on: bool, message: Message) -> Element<'a, Message> {
+    option_line_with(label, None, on, message)
+}
+
+/// A menu line with a small second line (codec), as the web shows tracks.
+fn option_line_with<'a>(
+    label: String,
+    detail: Option<String>,
+    on: bool,
+    message: Message,
+) -> Element<'a, Message> {
+    let mut lines = column![text(label).size(15.0).font(if on {
+        widget::semibold()
     } else {
-        parts.join(" · ")
+        iced::Font::DEFAULT
+    })];
+    if let Some(detail) = detail.filter(|d| !d.is_empty()) {
+        lines = lines.push(text(detail).size(11.0).color(color::TEXT_MUTED));
     }
+    button(
+        row![
+            widget::icon(
+                Icon::Check,
+                20.0,
+                if on { color::GOLD } else { Color::TRANSPARENT }
+            ),
+            lines,
+        ]
+        .spacing(gap::S3)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([10.0, gap::S3]))
+    .width(Length::Fill)
+    .style(lisek_ui::theme::style::button_option)
+    .on_press(message)
+    .into()
+}
+
+/// "Polski" / "Polski – Wymuszone" and the codec under it (web
+/// `TrackMenu`).
+fn track_name(lang: Lang, track: &lisek_player::Track) -> (String, Option<String>) {
+    let language = track
+        .language
+        .as_deref()
+        .filter(|l| !l.is_empty())
+        .map(|code| language_name(lang, code));
+    let mut name = match (track.title.as_deref().filter(|t| !t.is_empty()), language) {
+        (Some(title), Some(language)) if !title.eq_ignore_ascii_case(&language) => {
+            format!("{language} – {title}")
+        }
+        (_, Some(language)) => language,
+        (Some(title), None) => title.to_owned(),
+        (None, None) => format!("#{}", track.id),
+    };
+    if track.forced {
+        let forced = tr(lang, "player.forced");
+        let mut chars = forced.chars();
+        let forced: String = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
+        name = format!("{name} – {forced}");
+    }
+    (name, track.codec.as_deref().map(str::to_uppercase))
+}
+
+/// The name of an ISO 639 language code in the interface language.
+fn language_name(lang: Lang, code: &str) -> String {
+    let polish = matches!(lang, Lang::Pl);
+    let (pl, en) = match code.to_ascii_lowercase().as_str() {
+        "pol" | "pl" => ("Polski", "Polish"),
+        "eng" | "en" => ("Angielski", "English"),
+        "ger" | "deu" | "de" => ("Niemiecki", "German"),
+        "fre" | "fra" | "fr" => ("Francuski", "French"),
+        "spa" | "es" => ("Hiszpański", "Spanish"),
+        "ita" | "it" => ("Włoski", "Italian"),
+        "por" | "pt" => ("Portugalski", "Portuguese"),
+        "dut" | "nld" | "nl" => ("Holenderski", "Dutch"),
+        "cze" | "ces" | "cs" => ("Czeski", "Czech"),
+        "ukr" | "uk" => ("Ukraiński", "Ukrainian"),
+        "rus" | "ru" => ("Rosyjski", "Russian"),
+        "jpn" | "ja" => ("Japoński", "Japanese"),
+        "kor" | "ko" => ("Koreański", "Korean"),
+        "chi" | "zho" | "zh" => ("Chiński", "Chinese"),
+        _ => return code.to_owned(),
+    };
+    if polish { pl } else { en }.to_owned()
 }
 
 /// `1:02:03` or `2:03`.

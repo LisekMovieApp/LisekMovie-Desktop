@@ -765,3 +765,77 @@ pub fn container_player_bottom(_theme: &Theme) -> container::Style {
         ..container::Style::default()
     }
 }
+
+/// Player menu panel (web `TrackMenu`: `bg-neutral-950/95`, rounded,
+/// `ring-white/10`).
+pub fn container_player_panel(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(0x0a, 0x0a, 0x0a))),
+        border: border(Color::from_rgba8(0xff, 0xff, 0xff, 0.10), 1.0, 16.0),
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.6),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 40.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A line of a player menu (check mark, label), white/10 on hover.
+pub fn button_option(_theme: &Theme, status: button::Status) -> button::Style {
+    let fill = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            Some(Background::Color(Color::from_rgba8(0xff, 0xff, 0xff, 0.10)))
+        }
+        _ => None,
+    };
+    button::Style {
+        background: fill,
+        text_color: color::TEXT_STRONG,
+        border: border(Color::TRANSPARENT, 0.0, 8.0),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// A choice tile (quality, subtitle background): gold frame when picked.
+pub fn button_tile(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let line = if on {
+            color::GOLD
+        } else if hover {
+            Color::from_rgba8(0xff, 0xff, 0xff, 0.25)
+        } else {
+            Color::from_rgba8(0xff, 0xff, 0xff, 0.10)
+        };
+        button::Style {
+            background: Some(Background::Color(if on || hover {
+                Color::from_rgba8(0xff, 0xff, 0xff, 0.06)
+            } else {
+                Color::TRANSPARENT
+            })),
+            text_color: color::TEXT_STRONG,
+            border: border(line, 1.0, 6.0),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Subtitle size tile: white with black text when picked (web).
+pub fn button_tile_white(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if on {
+            button::Style {
+                background: Some(Background::Color(Color::WHITE)),
+                text_color: Color::BLACK,
+                border: border(Color::WHITE, 1.0, 6.0),
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        } else {
+            button_tile(false)(theme, status)
+        }
+    }
+}
