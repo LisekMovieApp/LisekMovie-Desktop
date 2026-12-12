@@ -62,11 +62,24 @@ pub enum NetworkScope {
     Public,
 }
 
+/// True when the typed address names a port, e.g. `10.0.0.5:80` or
+/// `[fd00::1]:8096`. `Url::port` cannot tell: it hides a scheme's own port.
+fn has_explicit_port(input: &str) -> bool {
+    let rest = input.split_once("://").map_or(input, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host_port = host_port.rsplit(']').next().unwrap_or("");
+    host_port
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl ServerAddress {
     /// Parses an address the user typed and returns the base URLs to try, in
-    /// order. With an explicit scheme there is exactly one candidate. Without
-    /// one, `https` is tried before `http`, and a missing port also tries the
-    /// default LisekMovie port (8096) over `http`.
+    /// order. A port the user typed is used exactly. Without a scheme, `https`
+    /// is tried before `http`, and a missing port also tries the default
+    /// LisekMovie port (8096) over `http`. With a scheme but no port, `http`
+    /// tries 8096 first, then 80; `https` tries 443 first, then 8096.
     ///
     /// Accepted input: `host`, `host:port`, `http(s)://host[:port][/prefix]`,
     /// with or without a trailing slash, `/api` or `/login` (pasted from the
@@ -80,15 +93,26 @@ impl ServerAddress {
             if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
                 return Err(AddressError::UnsupportedScheme(scheme.to_owned()));
             }
-            return Ok(vec![Self::parse(input)?]);
+            let typed = Self::parse(input)?;
+            if has_explicit_port(input) {
+                return Ok(vec![typed]);
+            }
+            let mut alt = typed.url.clone();
+            alt.set_port(Some(DEFAULT_PORT))
+                .map_err(|()| AddressError::Invalid(input.to_owned()))?;
+            let alt = ServerAddress { url: alt };
+            return Ok(if typed.url.scheme() == "https" {
+                vec![typed, alt]
+            } else {
+                vec![alt, typed]
+            });
         }
 
         let https = Self::parse(&format!("https://{input}"))?;
         let mut list = vec![https.clone()];
-        let mut http = https.url.clone();
-        http.set_scheme("http")
-            .map_err(|()| AddressError::Invalid(input.to_owned()))?;
-        let has_port = https.url.port().is_some();
+        // Parsed on its own, so a typed `:443` stays on the http candidate.
+        let http = Self::parse(&format!("http://{input}"))?.url;
+        let has_port = has_explicit_port(input);
         if !has_port {
             let mut with_port = http.clone();
             with_port
@@ -295,6 +319,36 @@ mod tests {
             strs(ServerAddress::candidates("HTTP://NAS.local:8096/").unwrap()),
             ["http://nas.local:8096"]
         );
+    }
+
+    #[test]
+    fn scheme_without_port_also_tries_default_port() {
+        assert_eq!(
+            strs(ServerAddress::candidates("http://10.0.0.250").unwrap()),
+            ["http://10.0.0.250:8096", "http://10.0.0.250"]
+        );
+        assert_eq!(
+            strs(ServerAddress::candidates("https://movies.example.com/lisek").unwrap()),
+            [
+                "https://movies.example.com/lisek",
+                "https://movies.example.com:8096/lisek"
+            ]
+        );
+    }
+
+    #[test]
+    fn typed_default_port_is_used_exactly() {
+        assert_eq!(
+            strs(ServerAddress::candidates("http://10.0.0.250:80").unwrap()),
+            ["http://10.0.0.250"]
+        );
+        assert_eq!(
+            strs(ServerAddress::candidates("nas.local:443").unwrap()),
+            ["https://nas.local", "http://nas.local:443"]
+        );
+        assert!(!has_explicit_port("[fd00::1]"));
+        assert!(has_explicit_port("[fd00::1]:9000"));
+        assert!(!has_explicit_port("host/path:8096"));
     }
 
     #[test]
