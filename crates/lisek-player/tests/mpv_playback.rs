@@ -1,8 +1,10 @@
 //! Plays a generated clip through the real libmpv, if one can be loaded.
 //! Skipped (passes with a note) when libmpv is not available, e.g. on CI
 //! runners without it. Set `LISEK_REQUIRE_MPV=1` to make a missing libmpv
-//! fail instead.
+//! fail instead. Set `LISEK_MPV_LIBRARY=/path/to/libmpv` to test exactly that
+//! library (CI uses it for the bundled LGPL libmpv built without Lua).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -12,6 +14,12 @@ use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
 use lisek_player::{PlaybackState, Player, PlayerEvent, TrackKind};
 
 fn library() -> Option<Arc<MpvLibrary>> {
+    if let Some(path) = std::env::var_os("LISEK_MPV_LIBRARY") {
+        // No fallback: the test must prove this very library plays.
+        let library = MpvLibrary::load(&PathBuf::from(path)).expect("load LISEK_MPV_LIBRARY");
+        eprintln!("libmpv {} from {}", library.version(), library.source());
+        return Some(Arc::new(library));
+    }
     match MpvLibrary::load_first(&default_candidates()) {
         Ok(library) => Some(Arc::new(library)),
         Err(error) => {

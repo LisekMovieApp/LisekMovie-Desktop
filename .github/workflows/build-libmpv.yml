@@ -52,7 +52,7 @@ jobs:
         run: |
           brew install meson ninja nasm jq pkg-config
           python3 -m pip install --break-system-packages jinja2
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Build
         run: scripts/build-libmpv-unix.sh "$RUNNER_TEMP/libmpv-work" "out/libmpv-${{ matrix.platform }}"
       - name: Pack
@@ -61,7 +61,7 @@ jobs:
           cd out
           tar -cJf "libmpv-${{ matrix.platform }}.tar.xz" "libmpv-${{ matrix.platform }}"
           (sha256sum "libmpv-${{ matrix.platform }}.tar.xz" 2>/dev/null || shasum -a 256 "libmpv-${{ matrix.platform }}.tar.xz") | tee "libmpv-${{ matrix.platform }}.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: libmpv-${{ matrix.platform }}
           path: |
@@ -72,8 +72,8 @@ jobs:
     needs: build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true

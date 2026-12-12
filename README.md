@@ -72,7 +72,7 @@ the app → **Open** → **Open**, or run `xattr -dr com.apple.quarantine /Appli
 
 ## Build from source
 
-Requirements: Rust (stable, see `rust-toolchain.toml`). On Windows: Visual Studio 2022
+Requirements: Rust (pinned in `rust-toolchain.toml`; rustup installs it). On Windows: Visual Studio 2022
 Build Tools with the C++ workload.
 
 ```sh

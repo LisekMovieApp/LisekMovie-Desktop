@@ -1,3 +1,6 @@
+# Pinned so CI, release builds and local builds use the same compiler and
+# the same clippy lints. Bump on purpose (new stable), not by surprise.
+# CI reads `channel` from here (.github/workflows/ci.yml, step "Rust version").
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

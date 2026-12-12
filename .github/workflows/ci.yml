@@ -7,12 +7,16 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  # Weekly full run, packages included, so a change on the runners or in the
+  # packaging tools shows up before the next release and not during it.
+  schedule:
+    - cron: '17 3 * * 1'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -25,9 +29,14 @@ jobs:
     name: fmt, clippy, tests
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+      - name: Rust version (rust-toolchain.toml)
+        id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.version }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
@@ -40,13 +49,89 @@ jobs:
     name: player tests (libmpv)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+      - name: Rust version (rust-toolchain.toml)
+        id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv2
       - run: cargo test -p lisek-player --locked
         env:
           LISEK_REQUIRE_MPV: "1"
+
+  player-bundled:
+    # The same playback tests against the LGPL libmpv that the Linux and macOS
+    # packages carry (build-libmpv.yml: no Lua, so no osc/ytdl scripts). A
+    # bundled build that cannot play fails here, not on a user's machine.
+    name: player tests (bundled libmpv, ${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x86_64, lib: libmpv.so.2 }
+          - { os: ubuntu-24.04-arm, platform: linux-aarch64, lib: libmpv.so.2 }
+          - { os: macos-15-intel, platform: macos-x86_64, lib: libmpv.2.dylib }
+          - { os: macos-15, platform: macos-aarch64, lib: libmpv.2.dylib }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust version (rust-toolchain.toml)
+        id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: player-${{ matrix.platform }}
+      - name: System libraries the bundled libmpv links (the .deb's Depends)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libasound2t64 libpulse0 libfontconfig1
+      - name: Fetch libmpv (mirror release, SHA-256 pinned)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-libmpv-unix.sh ${{ matrix.platform }}
+      - run: cargo test -p lisek-player --locked --test mpv_playback -- --nocapture
+        env:
+          LISEK_MPV_LIBRARY: ${{ github.workspace }}/third_party/libmpv/${{ matrix.platform }}/lib/${{ matrix.lib }}
+
+  changes:
+    # Whether a push to main touches what goes into the Linux/macOS packages,
+    # so package-unix (4 slow runners) runs for those pushes too, not only
+    # for tags, by hand and weekly.
+    name: packaging changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      packaging: ${{ steps.diff.outputs.packaging }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          # No usable base (new branch, force push): build the packages.
+          if ! files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename')"; then
+            files="(compare failed)"
+            packaging=true
+          elif printf '%s\n' "$files" | grep -qE '^(scripts/|packaging/|assets/icons/|crates/lisek-player/|apps/desktop/build\.rs$|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|LICENSE$|THIRD_PARTY_LICENSES\.md$)'; then
+            packaging=true
+          else
+            packaging=false
+          fi
+          printf 'changed files:\n%s\npackaging=%s\n' "$files" "$packaging"
+          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
 
   build:
     name: build ${{ matrix.target }}
@@ -63,9 +148,15 @@ jobs:
           - { os: macos-15, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+      - name: Rust version (rust-toolchain.toml)
+        id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rustfmt, clippy
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -98,7 +189,7 @@ jobs:
       # ---- Windows --------------------------------------------------------
       - name: Cache Vulkan loader
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: third_party/vulkan-loader/windows-${{ matrix.mpv_arch }}
           key: vulkan-loader-${{ matrix.mpv_arch }}-${{ hashFiles('scripts/vulkan-loader-pins.json', 'scripts/build-vulkan-loader.ps1') }}
@@ -162,7 +253,7 @@ jobs:
           test -s gui.png
 
       - name: Upload binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: lisekmovie-${{ matrix.target }}
           path: |
@@ -178,10 +269,16 @@ jobs:
   package-unix:
     # Linux and macOS packages with the bundled LGPL libmpv. Needs the libmpv
     # mirror release (build-libmpv.yml) and its hashes in
-    # scripts/libmpv-unix-pins.json, so it runs for tags and by hand only.
+    # scripts/libmpv-unix-pins.json. Runs for tags, by hand, weekly, and for
+    # pushes to main that change packaging inputs (job `changes`).
     name: package ${{ matrix.target }}
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: lint
+    if: >-
+      !cancelled() && needs.lint.result == 'success' && (
+        startsWith(github.ref, 'refs/tags/v') ||
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule' ||
+        needs.changes.outputs.packaging == 'true')
+    needs: [lint, changes]
     strategy:
       fail-fast: false
       matrix:
@@ -207,9 +304,15 @@ jobs:
           #   --check-player step below can load the bundled libmpv.
           # gh for the mirror download (falls back to curl if missing).
           apt-get install -y -qq gh 2>/dev/null || true
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v6
+      - name: Rust version (rust-toolchain.toml)
+        id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rustfmt, clippy
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -235,7 +338,7 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: scripts/package-macos.sh ${{ matrix.target }} ${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: package-${{ matrix.target }}
           path: |
@@ -247,21 +350,26 @@ jobs:
           retention-days: 14
 
   release:
-    name: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # On a tag: publishes the release. Otherwise, whenever the packages were
+    # built: a dry run that collects the files and checksums but publishes
+    # nothing, so a broken release job shows up before the tag.
+    name: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'release (dry run)' }}
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.package-unix.result == 'success'
     needs: [build, package-unix]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Tag matches the workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           echo "workspace version: $version, tag: $GITHUB_REF_NAME"
           [ "v$version" = "$GITHUB_REF_NAME" ]
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
       - name: Collect packages
@@ -274,8 +382,14 @@ jobs:
           find artifacts \( -name '*.msi' -o -name '*.zip' -o -name '*.AppImage' \
             -o -name '*.deb' -o -name '*.tar.gz' -o -name '*.dmg' \) -exec cp {} out/ \;
           (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          # 2 Windows x 2 (msi, zip) + 2 Linux x 3 (AppImage, deb, tar.gz)
+          # + 2 macOS dmg + SHA256SUMS.
+          count="$(ls out | wc -l)"
+          echo "files: $count"
+          [ "$count" -eq 13 ] || { echo "::error::expected 13 release files, got $count"; exit 1; }
       - name: Publish pre-release
-        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
         with:
           # v0.1.0 is a release; v0.1.0-m5, v0.2.0-rc1 and similar are previews.
           prerelease: ${{ contains(github.ref_name, '-') }}
