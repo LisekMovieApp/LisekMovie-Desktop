@@ -97,7 +97,7 @@ first (visible cards were drawn within ~3 s of sign-in with a full cache).
 
 ### Loading only cards near the screen, disk cache limit (2026-12-12)
 
-Card pictures (`browse.rs`, `picture`) are requested by a `sensor` around the placeholder,
+Card pictures (`browse/cards.rs`, `picture`) are requested by a `sensor` around the placeholder,
 once the card comes within `LOAD_AHEAD` (800 px) of the visible part of the page or of its
 row. Home rows, "Continue watching" and the library grid and rows no longer request every
 picture up front. Same test as above, first visit with an empty cache: home page 54 images

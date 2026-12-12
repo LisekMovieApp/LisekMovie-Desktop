@@ -1,0 +1,88 @@
+//! Error texts and small helpers.
+
+use std::time::Duration;
+
+use iced::widget::{container, text};
+use iced::{Element, Length, Padding, window};
+
+use lisek_core::{ApiError, ConnectError, ErrorKind};
+use lisek_ui::style;
+use lisek_ui::theme::tokens::{space as gap, text as font};
+
+use super::Message;
+use crate::i18n::{Lang, tr};
+
+/// Error message box.
+pub(super) fn error_box<'a>(message: String) -> Element<'a, Message> {
+    container(text(message).size(font::SM))
+        .padding(Padding::from([gap::S2, gap::S3]))
+        .width(Length::Fill)
+        .style(style::container_error)
+        .into()
+}
+
+/// User-facing text for an API error.
+pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
+    let key = match error.kind() {
+        ErrorKind::InvalidCredentials => "error.invalid_credentials",
+        ErrorKind::SessionExpired => "auth.session_expired",
+        ErrorKind::PasswordChangeRequired => "auth.change_password_required",
+        ErrorKind::Forbidden => "error.forbidden",
+        ErrorKind::RateLimited => {
+            let wait = error.retry_after().map(|d| d.as_secs()).unwrap_or(60);
+            return format!("{} {wait} s.", tr(lang, "error.rate_limited"));
+        }
+        ErrorKind::ServerNotReady => "servers.not_ready",
+        ErrorKind::NotFound => "error.not_found",
+        ErrorKind::BadRequest => "error.bad_request",
+        ErrorKind::ServerFailure => "error.server_failure",
+        ErrorKind::Connection => "error.connection",
+        ErrorKind::CertificateUntrusted => "security.cert_untrusted_title",
+        ErrorKind::CertificateChanged => "security.cert_changed_title",
+        ErrorKind::Incompatible => "error.not_lisek",
+        _ => "error.generic",
+    };
+    let detail = match error {
+        ApiError::Connect(d) | ApiError::Tls(d) => Some(d.clone()),
+        ApiError::Http {
+            message: Some(m), ..
+        } if error.kind() == ErrorKind::BadRequest => Some(m.clone()),
+        _ => None,
+    };
+    match detail {
+        Some(d) => format!("{}\n{d}", tr(lang, key)),
+        None => tr(lang, key).to_owned(),
+    }
+}
+
+pub(super) fn connect_error_text(lang: Lang, error: &ConnectError) -> String {
+    match error {
+        ConnectError::InvalidAddress(e) => format!("{} {e}", tr(lang, "servers.invalid_address")),
+        _ => match error.main_error() {
+            Some(ApiError::NotLisekServer) => tr(lang, "error.not_lisek").to_owned(),
+            Some(e) => api_error_text(lang, e),
+            None => tr(lang, "error.connection").to_owned(),
+        },
+    }
+}
+
+/// Waits without blocking an executor thread.
+pub(crate) async fn sleep(delay: Duration) {
+    let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+/// Writes a window screenshot as PNG; failures are logged, not fatal.
+pub(super) fn save_png(path: &std::path::Path, shot: &window::Screenshot) {
+    let result = image::RgbaImage::from_raw(shot.size.width, shot.size.height, shot.rgba.to_vec())
+        .ok_or_else(|| "screenshot buffer has an unexpected size".to_owned())
+        .and_then(|img| img.save(path).map_err(|e| e.to_string()));
+    match result {
+        Ok(()) => tracing::info!(path = %path.display(), "screenshot saved"),
+        Err(error) => tracing::error!(%error, "cannot save screenshot"),
+    }
+}
