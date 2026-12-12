@@ -58,6 +58,22 @@ answers `404` with an empty body and no `Content-Type`. The client treats that a
 not available" (compatibility mode), which works, but a JSON `{"error_code":"not_found"}`
 would let it tell "old server" from "wrong proxy path".
 
+## P1-5. Downscaled images (`?w=<px>`)
+
+An optional `?w=<px>` on the image endpoints (`/api/media/{id}/poster`, `backdrop` and
+`thumb`, and the collection, people, album cover and book cover images) that returns a JPEG
+or WebP scaled down to that width (never up), cached on the server. Rounding `w` up to a few
+fixed steps keeps that cache small. Each size needs its own `ETag`. Without `w` the original
+is returned, as today.
+
+Why: clients download the originals (backdrops up to 4K) to draw cards a few hundred pixels
+wide. Measured on the desktop client (`docs/PERF.md`): the first visit to the home page
+downloads 12.8 MB for about 54 images. Smaller files also cost less to decode on phones and
+TVs.
+
+Until then: clients download the originals and scale them down themselves. The desktop
+client keeps the originals in a disk cache and decodes at most two at a time.
+
 ## P2-1. Accept and store `client_version` at login
 
 `LoginRequest` ignores unknown fields, so the desktop client already sends
@@ -103,6 +119,17 @@ user to confirm the certificate's SHA-256 fingerprint on first use and then pin 
 the same fingerprint in the web panel (Settings → Network) lets the user compare the two
 instead of trusting blindly. Until then the client shows the fingerprint and explains how to
 read it from a browser.
+
+## P2-7. In-progress items only (`/api/me/continue`)
+
+`GET /api/me/continue?limit=20` returns only the items in progress (started, not finished),
+newest first, with the same entries as `/api/me/list`.
+
+Why: "Continue watching" needs at most 20 entries, but clients fetch the whole
+`/api/me/list` on every visit to the home page: 230 KB for a user with 1500 watched titles,
+and it grows with every title watched.
+
+Until then: clients fetch the full list and filter it themselves.
 
 ## P3-1. LAN discovery (mDNS / DNS-SD)
 
