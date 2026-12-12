@@ -12,6 +12,7 @@ pub mod books;
 pub mod browse;
 pub mod client;
 pub mod client_info;
+pub mod download;
 pub mod error;
 pub mod models;
 pub mod music;
@@ -36,6 +37,7 @@ pub use browse::{
 };
 pub use client::ApiClient;
 pub use client_info::ClientInfo;
+pub use download::{DownloadEnd, DownloadTicket};
 pub use error::{ApiError, ErrorKind};
 pub use models::{
     AvatarResponse, Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User,

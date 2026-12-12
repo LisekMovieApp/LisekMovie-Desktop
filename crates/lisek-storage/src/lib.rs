@@ -101,6 +101,11 @@ impl AppDirs {
     }
 }
 
+/// True when this copy runs in portable mode (see [`PORTABLE_MARKER`]).
+pub fn is_portable() -> bool {
+    portable_base().is_some()
+}
+
 /// Folder of the executable when it carries the portable marker.
 fn portable_base() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;

@@ -350,6 +350,24 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "music.repeat_off" => ("Powtarzanie: wyłączone", "Repeat: off"),
         "music.repeat_all" => ("Powtarzanie: wszystko", "Repeat: all"),
         "music.repeat_one" => ("Powtarzanie: jeden utwór", "Repeat: one track"),
+        "downloads.title" => ("Pobrane", "Downloads"),
+        "downloads.download" => ("Pobierz", "Download"),
+        "downloads.downloaded" => ("Pobrane", "Downloaded"),
+        "downloads.downloading" => ("Pobieranie…", "Downloading…"),
+        "downloads.season" => ("Pobierz sezon", "Download season"),
+        "downloads.open_folder" => ("Otwórz folder", "Open folder"),
+        "downloads.folder" => ("Folder:", "Folder:"),
+        "downloads.empty" => (
+            "Nic tu jeszcze nie ma. Pobierz film albo odcinek przyciskiem „Pobierz” na jego stronie, a obejrzysz go bez połączenia z serwerem.",
+            "Nothing here yet. Download a film or an episode with the Download button on its page to watch it without the server.",
+        ),
+        "downloads.failed" => ("Przerwane", "Interrupted"),
+        "downloads.paused" => ("Wstrzymane", "Paused"),
+        "downloads.sign_in_to_resume" => {
+            ("Aby wznowić, otwórz serwer", "To resume, open the server")
+        }
+        "downloads.pause" => ("Wstrzymaj", "Pause"),
+        "downloads.resume" => ("Wznów", "Resume"),
         "music.play_all" => ("Odtwórz wszystko", "Play all"),
         "music.shuffle" => ("Losowo", "Shuffle"),
         "music.top_tracks" => ("Popularne utwory", "Top tracks"),

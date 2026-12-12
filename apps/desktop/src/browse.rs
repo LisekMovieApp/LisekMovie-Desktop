@@ -5,11 +5,12 @@
 //! through the messages the app intercepts: [`Message::SwitchServer`],
 //! [`Message::Logout`] and [`Message::SessionLost`].
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use iced::widget::{
     Column, Row, Space, button, column, container, image, operation, row, scrollable, stack, text,
-    text_input,
+    text_input, tooltip,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
 
@@ -119,6 +120,11 @@ pub enum Message {
     SessionLost,
     About,
     Play(crate::watch::PlayRequest),
+    /// Download a film or episode for offline viewing.
+    Download(crate::downloads::Request),
+    /// Download several episodes (the rest of a season).
+    DownloadAll(Vec<crate::downloads::Request>),
+    OpenDownloads,
     // Navigation.
     Home,
     Back,
@@ -193,6 +199,8 @@ pub struct Browser {
     history: Vec<Page>,
     /// Window width in logical pixels (sizes the hero).
     pub width: f32,
+    /// Items with a download: `true` when complete (set by the app).
+    pub downloaded: HashMap<String, bool>,
 }
 
 impl Browser {
@@ -243,6 +251,7 @@ impl Browser {
             page: Page::Home(Load::Loading),
             history: Vec::new(),
             width: 1280.0,
+            downloaded: HashMap::new(),
         };
         let libraries = {
             let client = browser.client.clone();
@@ -636,7 +645,10 @@ impl Browser {
             | Message::Logout
             | Message::SessionLost
             | Message::About
-            | Message::Play(_) => Task::none(),
+            | Message::Play(_)
+            | Message::Download(_)
+            | Message::DownloadAll(_)
+            | Message::OpenDownloads => Task::none(),
             Message::Home => {
                 if matches!(self.page, Page::Home(_)) {
                     return to_top();
@@ -1254,6 +1266,11 @@ impl Browser {
             logo,
             tabs,
             widget::icon_button(Icon::Search).on_press(Message::OpenSearch),
+            tooltip(
+                widget::icon_button(Icon::Download).on_press(Message::OpenDownloads),
+                tip(self.t("downloads.title")),
+                tooltip::Position::Bottom,
+            ),
             account,
             picture,
             widget::icon_button(Icon::Settings).on_press(Message::About),
@@ -1919,7 +1936,8 @@ impl Browser {
             };
             actions = actions
                 .push(widget::primary_button(self.t("home.play")).on_press(play(false)))
-                .push(widget::secondary_button(self.t("player.start_over")).on_press(play(true)));
+                .push(widget::secondary_button(self.t("player.start_over")).on_press(play(true)))
+                .push(self.download_button(item));
         }
         if let Some(flags) = flags.filter(|_| !item.is_collection()) {
             actions = actions
@@ -2065,7 +2083,23 @@ impl Browser {
                     .on_press(Message::SeasonWatched(season)),
             );
         }
-        let mut block = column![heading, tabs].spacing(gap::S4);
+        let series = match &state.item {
+            Load::Ready(item) => Some(item),
+            _ => None,
+        };
+        if let Some((number, Load::Ready(season))) = &state.season {
+            let missing: Vec<_> = season
+                .episodes
+                .iter()
+                .filter(|e| !self.downloaded.contains_key(&e.id))
+                .map(|e| episode_request(series, *number, e))
+                .collect();
+            heading = heading.push(
+                widget::secondary_button(self.t("downloads.season"))
+                    .on_press_maybe((!missing.is_empty()).then_some(Message::DownloadAll(missing))),
+            );
+        }
+        let mut block = column![heading.spacing(gap::S2), tabs].spacing(gap::S4);
         match state.season.as_ref().map(|s| &s.1) {
             Some(Load::Loading) => block = block.push(self.loading()),
             Some(Load::Failed(e)) => block = block.push(self.failure(e)),
@@ -2077,8 +2111,13 @@ impl Browser {
                     );
                 }
                 block = block.push(
-                    Column::with_children(season.episodes.iter().map(|e| self.episode_row(e)))
-                        .spacing(gap::S3),
+                    Column::with_children(
+                        season
+                            .episodes
+                            .iter()
+                            .map(|e| self.episode_row(series, season.season, e)),
+                    )
+                    .spacing(gap::S3),
                 );
             }
             None => {}
@@ -2086,7 +2125,73 @@ impl Browser {
         block.into()
     }
 
-    fn episode_row<'a>(&'a self, episode: &'a Episode) -> Element<'a, Message> {
+    /// The download button of a film or episode page: "Download", or where
+    /// its download stands (opens the downloads page).
+    fn download_button<'a>(&self, item: &'a MediaItem) -> Element<'a, Message> {
+        let (label, message) = match self.downloaded.get(&item.id) {
+            Some(true) => ("downloads.downloaded", Message::OpenDownloads),
+            Some(false) => ("downloads.downloading", Message::OpenDownloads),
+            None => {
+                let mut title = item.title.clone();
+                if let (Some(s), Some(e)) = (item.season, item.episode) {
+                    title = format!("S{s}E{e} · {title}");
+                }
+                let poster = Some(item.poster_url.clone()).filter(|p| !p.is_empty());
+                (
+                    "downloads.download",
+                    Message::Download(crate::downloads::Request {
+                        item_id: item.id.clone(),
+                        title,
+                        poster,
+                    }),
+                )
+            }
+        };
+        flag_button(
+            Icon::Download,
+            self.t(label),
+            self.downloaded.get(&item.id) == Some(&true),
+            message,
+        )
+    }
+
+    /// The small download button of an episode row.
+    fn episode_download<'a>(
+        &self,
+        series: Option<&'a MediaItem>,
+        season: i32,
+        episode: &'a Episode,
+    ) -> Element<'a, Message> {
+        let (label, message, color) = match self.downloaded.get(&episode.id) {
+            Some(true) => (
+                "downloads.downloaded",
+                Message::OpenDownloads,
+                color::SUCCESS,
+            ),
+            Some(false) => ("downloads.downloading", Message::OpenDownloads, color::GOLD),
+            None => (
+                "downloads.download",
+                Message::Download(episode_request(series, season, episode)),
+                color::TEXT_BODY,
+            ),
+        };
+        tooltip(
+            button(widget::icon(Icon::Download, 18.0, color))
+                .padding(gap::S2)
+                .style(style::button_icon)
+                .on_press(message),
+            tip(self.t(label)),
+            tooltip::Position::Top,
+        )
+        .into()
+    }
+
+    fn episode_row<'a>(
+        &'a self,
+        series: Option<&'a MediaItem>,
+        season: i32,
+        episode: &'a Episode,
+    ) -> Element<'a, Message> {
         let mut thumb = column![self.picture(&episode.thumb_url, 240.0, 135.0, ContentFit::Cover)]
             .spacing(gap::S1);
         if let Some(progress) = episode.progress() {
@@ -2131,8 +2236,9 @@ impl Browser {
                 from_start: false,
                 start_at: None,
             }));
+        let download = self.episode_download(series, season, episode);
         button(
-            row![thumb, container(info).width(Length::Fill), play]
+            row![thumb, container(info).width(Length::Fill), download, play]
                 .spacing(gap::S4)
                 .align_y(Alignment::Center),
         )
@@ -2575,6 +2681,37 @@ fn chip<'a>(label: &str, active: bool, message: Message) -> Element<'a, Message>
         .padding(Padding::from([gap::S1, gap::S3]))
         .style(style::button_chip(active))
         .on_press(message)
+        .into()
+}
+
+/// What to download for an episode: "Series · S1E2 · Title" with the
+/// series poster.
+fn episode_request(
+    series: Option<&MediaItem>,
+    season: i32,
+    episode: &Episode,
+) -> crate::downloads::Request {
+    let mut title = format!("S{season}{}", episode.number());
+    if let Some(series) = series {
+        title = format!("{} · {title}", series.title);
+    }
+    if let Some(name) = episode.title.as_deref().filter(|t| !t.is_empty()) {
+        title = format!("{title} · {name}");
+    }
+    crate::downloads::Request {
+        item_id: episode.id.clone(),
+        title,
+        poster: series
+            .map(|s| s.poster_url.clone())
+            .filter(|p| !p.is_empty()),
+    }
+}
+
+/// A small tooltip label.
+fn tip<'a>(label: &'a str) -> Element<'a, Message> {
+    container(text(label).size(font::XS))
+        .padding(gap::S1_5)
+        .style(style::container_raised)
         .into()
 }
 

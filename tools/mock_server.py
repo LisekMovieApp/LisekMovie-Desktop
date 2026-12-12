@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -233,6 +234,14 @@ class Handler(BaseHTTPRequestHandler):
             if f"ticket={TICKET}" not in query or m.group(1) not in SESSIONS:
                 return self.error(401, "invalid_ticket")
             return self.file(self.video, "video/x-matroska")
+        m = re.fullmatch(r"/api/media/([^/]+)/download", path)
+        if m:
+            if f"ticket={TICKET}" not in query:
+                return self.error(401, "invalid_ticket")
+            sys.stderr.write(f"mock: download {m.group(1)} range={self.headers.get('Range')}\n")
+            # MOCK_DOWNLOAD_DELAY (seconds per 64 KiB) slows it down to try pausing.
+            delay = float(os.environ.get("MOCK_DOWNLOAD_DELAY", "0"))
+            return self.file(self.video, "video/x-matroska", delay)
         if not self.authed():
             return
         if path == "/api/auth/me":
@@ -331,6 +340,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"token": TOKEN, "user": USER})
         if not self.authed():
             return
+        m = re.fullmatch(r"/api/media/([^/]+)/download-ticket", path)
+        if m:
+            item = m.group(1)
+            sys.stderr.write(f"mock: download ticket {item}\n")
+            return self.send_json({"url": f"/api/media/{item}/download?ticket={TICKET}",
+                                   "file_name": f"{item}.mkv", "size_bytes": os.path.getsize(self.video),
+                                   "expires_in": 3600})
         if path == "/api/users/me/avatar":
             data = self.raw_body()
             sys.stderr.write(f"mock: avatar upload {len(data)} bytes {self.headers.get('Content-Type')}\n")
@@ -666,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         return self.error(404, "unknown_session")
 
-    def file(self, path, content_type):
+    def file(self, path, content_type, delay=0.0):
         try:
             size = os.path.getsize(path)
         except OSError:
@@ -702,6 +718,8 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     left -= len(chunk)
+                    if delay:
+                        time.sleep(delay)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 

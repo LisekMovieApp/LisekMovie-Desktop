@@ -868,6 +868,14 @@ impl ApiClient {
         self.send(self.authed(Method::GET, path)?).await
     }
 
+    /// `POST` with the session and no body; decodes the JSON answer.
+    pub(crate) async fn post_json_empty<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ApiError> {
+        self.send(self.authed(Method::POST, path)?).await
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.http.request(method, self.address.join(path))
     }
@@ -900,7 +908,7 @@ impl ApiClient {
 }
 
 impl ApiClient {
-    fn map_error(&self, error: &reqwest::Error) -> ApiError {
+    pub(crate) fn map_error(&self, error: &reqwest::Error) -> ApiError {
         let mapped = ApiError::from_reqwest(error);
         match (&mapped, self.verifier.take_issue()) {
             (ApiError::Tls(_) | ApiError::Connect(_), Some(issue)) => ApiError::Certificate(issue),

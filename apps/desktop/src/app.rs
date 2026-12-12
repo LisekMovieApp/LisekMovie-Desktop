@@ -122,6 +122,8 @@ enum Screen {
     /// Reading an e-book; the browser waits in `App::stashed`.
     Read(Box<crate::reader::Reader>),
     About,
+    /// Offline downloads (works without a server).
+    Downloads,
 }
 
 /// Messages of the application.
@@ -130,6 +132,8 @@ pub enum Message {
     OpenServers,
     OpenAddServer,
     OpenAbout,
+    OpenDownloads,
+    Downloads(crate::downloads::Message),
     AddressChanged(String),
     NameChanged(String),
     SubmitServer,
@@ -229,6 +233,8 @@ pub struct App {
     media: crate::media::MediaKeys,
     /// Avatar change in progress or its error (settings screen).
     profile: ProfileState,
+    /// Offline downloads of films and episodes.
+    downloads: crate::downloads::Downloads,
 }
 
 /// The account part of the settings screen.
@@ -307,6 +313,7 @@ impl App {
             book: None,
             media: crate::media::MediaKeys::default(),
             profile: ProfileState::default(),
+            downloads: crate::downloads::Downloads::load(crate::downloads::default_root()),
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -438,6 +445,13 @@ impl App {
                     return probe_player();
                 }
             }
+            Message::OpenDownloads => {
+                let previous = std::mem::replace(&mut self.screen, Screen::Downloads);
+                if let Screen::Browse(browser) = previous {
+                    self.stashed = Some(browser);
+                }
+            }
+            Message::Downloads(message) => return self.on_downloads(message),
             Message::PlayerProbed(result) => self.player = Some(result),
             Message::CloseAbout => {
                 self.screen = match self.stashed.take() {
@@ -769,6 +783,9 @@ impl App {
                     Screen::Browse(_) => {}
                     // Back to browsing (and the music bar), not to the list.
                     Screen::About => return self.update(Message::CloseAbout),
+                    Screen::Downloads => {
+                        return self.on_downloads(crate::downloads::Message::Close);
+                    }
                     _ => self.screen = Screen::Servers,
                 },
                 Key::Character(c)
@@ -792,6 +809,16 @@ impl App {
                 }
             }
             Message::CloseRequested(id) => {
+                // Downloads stop; their part files go on at the next start.
+                self.downloads.stop_all();
+                if let Screen::Watch(watch) = &self.screen
+                    && watch.is_offline()
+                {
+                    let (item, position, duration) = watch.position();
+                    if let Some(position) = position {
+                        self.downloads.set_position(&item, position, duration);
+                    }
+                }
                 // A playing session is reported as stopped first, so the server
                 // keeps the position. Waits at most 2 s for the server.
                 if let Screen::Watch(watch) = &mut self.screen
@@ -1021,6 +1048,7 @@ impl App {
         };
         let (mut browser, task) = Browser::open(self.lang, id, name, client, images);
         browser.width = self.width;
+        browser.downloaded = self.downloads.states();
         self.screen = Screen::Browse(Box::new(browser));
         Task::batch([check, task.map(Message::Browse)])
     }
@@ -1091,6 +1119,17 @@ impl App {
                 Task::batch([start, task, self.audio_images()])
             }
             browse::Message::About => Task::done(Message::OpenAbout),
+            browse::Message::OpenDownloads => Task::done(Message::OpenDownloads),
+            browse::Message::Download(request) => {
+                let task = self.start_download(vec![request]);
+                self.sync_downloaded();
+                task
+            }
+            browse::Message::DownloadAll(requests) => {
+                let task = self.start_download(requests);
+                self.sync_downloaded();
+                task
+            }
             browse::Message::Play(request) => {
                 let client = browser.client();
                 let previous = std::mem::replace(&mut self.screen, Screen::Servers);
@@ -1261,8 +1300,112 @@ impl App {
         Task::batch([pause, task.map(Message::Watch)])
     }
 
-    /// Leaves the player: ends the server session and goes back to browsing.
+    /// Starts downloads of the open server's films or episodes.
+    fn start_download(&mut self, requests: Vec<crate::downloads::Request>) -> Task<Message> {
+        let Some(browser) = self.browser() else {
+            return Task::none();
+        };
+        let (client, id, name) = (
+            browser.client(),
+            browser.server_id.clone(),
+            browser.server_name.clone(),
+        );
+        let tasks: Vec<_> = requests
+            .into_iter()
+            .map(|request| {
+                self.downloads
+                    .start(client.clone(), id.clone(), name.clone(), request)
+                    .map(Message::Downloads)
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+
+    /// Tells the browser which items have a download (its buttons show it).
+    fn sync_downloaded(&mut self) {
+        let states = self.downloads.states();
+        if let Some(browser) = self.browser_mut() {
+            browser.downloaded = states;
+        }
+    }
+
+    fn on_downloads(&mut self, message: crate::downloads::Message) -> Task<Message> {
+        use crate::downloads::Message as D;
+        let task = match message {
+            D::Close => {
+                if matches!(self.screen, Screen::Downloads) {
+                    self.screen = match self.stashed.take() {
+                        Some(browser) => Screen::Browse(browser),
+                        None => Screen::Servers,
+                    };
+                }
+                Task::none()
+            }
+            D::Resume(id) => {
+                let server = self.downloads.entry(&id).map(|e| e.server_id.clone());
+                match self
+                    .browser()
+                    .filter(|b| Some(&b.server_id) == server.as_ref())
+                {
+                    Some(browser) => {
+                        let client = browser.client();
+                        self.downloads.resume(client, &id).map(Message::Downloads)
+                    }
+                    None => Task::none(),
+                }
+            }
+            D::Play(id) => return self.play_download(&id),
+            message => self.downloads.update(message).map(Message::Downloads),
+        };
+        self.sync_downloaded();
+        task
+    }
+
+    /// Plays a downloaded file, without a server.
+    fn play_download(&mut self, item_id: &str) -> Task<Message> {
+        let (Some(entry), Some(path)) = (
+            self.downloads.entry(item_id).cloned(),
+            self.downloads.file(item_id),
+        ) else {
+            return Task::none();
+        };
+        let mut pause = match &mut self.audio {
+            Some(audio) => audio.pause().map(Message::Audio),
+            None => Task::none(),
+        };
+        if let Some(book) = &mut self.book {
+            pause = Task::batch([pause, book.pause().map(Message::Book)]);
+        }
+        let request = crate::watch::PlayRequest {
+            item_id: entry.item_id.clone(),
+            title: entry.title.clone(),
+            from_start: false,
+            start_at: Some(entry.position_seconds).filter(|p| *p > 0.0),
+        };
+        let watch = crate::watch::Watch::open_local(
+            self.lang,
+            request,
+            &path,
+            (self.width, self.height),
+            &self.settings,
+        );
+        self.screen = Screen::Watch(Box::new(watch));
+        pause
+    }
+
+    /// Leaves the player: ends the server session and goes back to browsing
+    /// (a downloaded file: back to the downloads, its position saved).
     fn close_watch(&mut self) -> Task<Message> {
+        let Screen::Watch(watch) = &mut self.screen else {
+            return Task::none();
+        };
+        let offline = watch.is_offline();
+        if offline {
+            let (item, position, duration) = watch.position();
+            if let Some(position) = position {
+                self.downloads.set_position(&item, position, duration);
+            }
+        }
         let Screen::Watch(watch) = &mut self.screen else {
             return Task::none();
         };
@@ -1278,9 +1421,13 @@ impl App {
         };
         let leave_fullscreen =
             window::latest().and_then(|id| window::set_mode(id, window::Mode::Windowed));
-        self.screen = match self.stashed.take() {
-            Some(browser) => Screen::Browse(browser),
-            None => Screen::Servers,
+        self.screen = if offline {
+            Screen::Downloads
+        } else {
+            match self.stashed.take() {
+                Some(browser) => Screen::Browse(browser),
+                None => Screen::Servers,
+            }
         };
         Task::batch([stop, leave_fullscreen])
     }
@@ -1661,6 +1808,12 @@ impl App {
             Screen::Watch(watch) => return watch.view().map(Message::Watch),
             Screen::Read(reader) => return reader.view().map(Message::Reader),
             Screen::About => self.about_view(),
+            Screen::Downloads => {
+                let signed_in = self.browser().map(|b| b.server_id.as_str());
+                self.downloads
+                    .view(self.lang, signed_in)
+                    .map(Message::Downloads)
+            }
         };
         widget::page(
             column![self.top_bar(), scrollable(body).height(Length::Fill)].push(self.update_bar()),
@@ -1678,8 +1831,10 @@ impl App {
         .on_press(Message::OpenServers);
 
         let about = widget::icon_button(Icon::Settings).on_press(Message::OpenAbout);
+        let downloads = widget::icon_button(Icon::Download).on_press(Message::OpenDownloads);
 
-        row![logo, space().width(Length::Fill), about]
+        row![logo, space().width(Length::Fill), downloads, about]
+            .spacing(gap::S3)
             .align_y(Alignment::Center)
             .padding(Padding::from([gap::S2, gap::S8]))
             .into()

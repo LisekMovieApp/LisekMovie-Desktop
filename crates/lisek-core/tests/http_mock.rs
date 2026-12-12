@@ -590,3 +590,52 @@ async fn playlists_trickplay_language_and_avatar() {
     assert_eq!(url.as_deref(), Some("/api/users/u/avatar?v=2"));
     client.delete_avatar().await.unwrap();
 }
+
+#[tokio::test]
+async fn download_ticket_and_resume() {
+    use lisek_core::DownloadEnd;
+    use std::sync::atomic::AtomicBool;
+    let server = lisek_server().await;
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    Mock::given(method("POST"))
+        .and(path("/api/media/m-1/download-ticket"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "url": "/api/media/m-1/download?ticket=t1", "file_name": "Film (2026).mkv",
+            "size_bytes": data.len(), "expires_in": 3600
+        })))
+        .mount(&server)
+        .await;
+    // Resume from byte 50 000.
+    Mock::given(method("GET"))
+        .and(path("/api/media/m-1/download"))
+        .and(wiremock::matchers::header("range", "bytes=50000-"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header(
+                    "content-range",
+                    format!("bytes 50000-199999/{}", data.len()),
+                )
+                .set_body_bytes(data[50_000..].to_vec()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client(&server).with_token(SessionToken::new("tok"));
+    let ticket = client.download_ticket("m-1").await.unwrap();
+    assert_eq!(ticket.file_name, "Film (2026).mkv");
+    let dir = std::env::temp_dir().join(format!("lisek-dl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("film.part");
+    std::fs::write(&part, &data[..50_000]).unwrap();
+    let mut last = (0, 0);
+    let end = client
+        .download_to(&ticket, &part, &AtomicBool::new(false), |d, t| {
+            last = (d, t)
+        })
+        .await
+        .unwrap();
+    assert_eq!(end, DownloadEnd::Complete);
+    assert_eq!(last, (200_000, 200_000));
+    assert_eq!(std::fs::read(&part).unwrap(), data);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

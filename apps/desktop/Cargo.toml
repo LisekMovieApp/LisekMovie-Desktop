@@ -27,6 +27,8 @@ tracing-subscriber.workspace = true
 sys-locale = "0.3"
 open = "5"
 directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Updates: unpacking release packages.
 zip = { version = "9.7", default-features = false, features = ["deflate-flate2"] }

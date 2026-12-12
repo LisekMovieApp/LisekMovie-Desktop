@@ -173,7 +173,8 @@ const PREVIEW_BOTTOM: f32 = 96.0;
 /// The player screen.
 pub struct Watch {
     lang: Lang,
-    client: ApiClient,
+    /// `None` when playing a downloaded file (no server, no reports).
+    client: Option<ApiClient>,
     request: PlayRequest,
     session: Option<StartResponse>,
     proxy: Option<Arc<StreamProxy>>,
@@ -310,7 +311,7 @@ impl Watch {
         };
         let mut watch = Self {
             lang,
-            client,
+            client: Some(client),
             request,
             session: None,
             proxy: None,
@@ -351,8 +352,82 @@ impl Watch {
         (watch, task)
     }
 
+    /// Plays a downloaded file: no server session, nothing reported. The
+    /// caller keeps the position ([`Watch::position`]) for the next time.
+    pub fn open_local(
+        lang: Lang,
+        request: PlayRequest,
+        path: &std::path::Path,
+        size: (f32, f32),
+        settings: &Settings,
+    ) -> Self {
+        let (player, error) = match create_player(settings) {
+            Ok((player, _)) => (Some(player), None),
+            Err(error) => (None, Some(player_error_text(lang, &error))),
+        };
+        let start = Duration::from_secs_f64(request.start_at.unwrap_or(0.0).max(0.0));
+        let mut watch = Self {
+            lang,
+            client: None,
+            request,
+            session: None,
+            proxy: None,
+            player,
+            status: PlayerStatus::default(),
+            frame: None,
+            frame_uploading: false,
+            frame_waiting: false,
+            error,
+            heartbeat: Duration::from_secs(u64::from(
+                lisek_core::playback::DEFAULT_HEARTBEAT_SECONDS,
+            )),
+            reported_paused: None,
+            finished: true,
+            end_handled: false,
+            next: None,
+            next_deadline: None,
+            seek_preview: None,
+            menu: None,
+            last_motion: Instant::now(),
+            fullscreen: false,
+            added_subtitles: Vec::new(),
+            size,
+            subtitles_lifted: false,
+            autoplay_next: false,
+            max_height: None,
+            chapters: Vec::new(),
+            quality: Quality::Original,
+            trickplay: None,
+            seek_hover: None,
+            preview: None,
+        };
+        watch.resize(size);
+        if let Some(player) = &mut watch.player
+            && let Err(error) = player.load(&path.to_string_lossy(), start)
+        {
+            watch.error = Some(error.to_string());
+        }
+        watch
+    }
+
+    /// Whether this plays a downloaded file.
+    pub fn is_offline(&self) -> bool {
+        self.client.is_none()
+    }
+
+    /// The item played and where it is now (seconds), and its length.
+    pub fn position(&self) -> (String, Option<f64>, Option<f64>) {
+        (
+            self.request.item_id.clone(),
+            self.status.position.map(|p| p.as_secs_f64()),
+            self.status.duration.map(|d| d.as_secs_f64()),
+        )
+    }
+
     fn start(&self, start_position: Option<f64>) -> Task<Message> {
-        let client = self.client.clone();
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
         let item = self.request.item_id.clone();
         let request = StartRequest {
             // libmpv downmixes by itself, so all 8 channels are accepted.
@@ -468,7 +543,7 @@ impl Watch {
             buffered_seconds: self.status.buffered.map(|b| b.as_secs_f64()),
             dropped_frames: None,
         };
-        Some((self.client.clone(), progress))
+        Some((self.client.clone()?, progress))
     }
 
     fn report(&mut self, event: ProgressEvent) -> Task<Message> {
@@ -765,7 +840,10 @@ impl Watch {
     fn media_url(&self, relative: &str) -> String {
         match &self.proxy {
             Some(proxy) => proxy.local_url(relative),
-            None => self.client.stream_url(relative).to_string(),
+            None => match &self.client {
+                Some(client) => client.stream_url(relative).to_string(),
+                None => relative.to_owned(),
+            },
         }
     }
 
@@ -806,17 +884,20 @@ impl Watch {
         {
             self.add_server_subtitle(&track);
         }
-        let client = self.client.clone();
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
         let item = self.request.item_id.clone();
+        let next_client = client.clone();
+        let chapter_client = client.clone();
         let next = Task::perform(
-            async move { client.next_episode(&item).await.ok().flatten() },
+            async move { next_client.next_episode(&item).await.ok().flatten() },
             Message::NextLoaded,
         );
-        let client = self.client.clone();
         let item = self.request.item_id.clone();
         let chapters = Task::perform(
             async move {
-                client
+                chapter_client
                     .item_details(&item)
                     .await
                     .map(|d| d.chapters)
@@ -828,7 +909,7 @@ impl Watch {
             return Task::batch([next, chapters]);
         }
         let trickplay = Task::perform(
-            Trickplay::load(self.client.clone(), self.request.item_id.clone()),
+            Trickplay::load(client, self.request.item_id.clone()),
             Message::TrickplayLoaded,
         );
         Task::batch([next, chapters, trickplay])
@@ -1008,7 +1089,9 @@ impl Watch {
         if let Some(error) = &self.error {
             layers.push(self.error_view(error));
         } else {
-            if self.session.is_none() || self.status.state == PlaybackState::Loading {
+            if (self.session.is_none() && !self.is_offline())
+                || self.status.state == PlaybackState::Loading
+            {
                 layers.push(self.centered(text(self.t("common.loading")).size(font::LG)));
             } else if self.status.buffering {
                 layers.push(self.centered(text(self.t("player.buffering")).size(font::LG)));
@@ -1132,13 +1215,16 @@ impl Watch {
                     .on_press(Message::ToggleMenu(Menu::Chapters)),
             );
         }
-        bar = bar.push(
-            button(text(quality_label(self.lang, self.quality)).size(font::SM))
-                .style(lisek_ui::theme::style::button_chip(
-                    self.menu == Some(Menu::Quality),
-                ))
-                .on_press(Message::ToggleMenu(Menu::Quality)),
-        );
+        // Downloaded files play as they are.
+        if !self.is_offline() {
+            bar = bar.push(
+                button(text(quality_label(self.lang, self.quality)).size(font::SM))
+                    .style(lisek_ui::theme::style::button_chip(
+                        self.menu == Some(Menu::Quality),
+                    ))
+                    .on_press(Message::ToggleMenu(Menu::Quality)),
+            );
+        }
         bar = bar.push(
             widget::icon_button(Icon::Subtitles).on_press(Message::ToggleMenu(Menu::Subtitles)),
         );
