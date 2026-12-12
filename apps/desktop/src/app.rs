@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Column, button, column, container, operation, row, scrollable, space, stack, svg, text,
-    text_input,
+    Column, button, column, container, operation, row, space, stack, svg, text, text_input,
 };
 use iced::{Alignment, Element, Length, Padding, Size, Subscription, Task, Theme, window};
 
@@ -1070,6 +1069,25 @@ impl App {
                 None => Task::none(),
             };
         }
+        // The top bar stays over settings and downloads: the account menu
+        // opens there, anything else goes back to browsing first.
+        if !matches!(self.screen, Screen::Browse(_))
+            && matches!(self.screen, Screen::About | Screen::Downloads)
+            && self.stashed.is_some()
+        {
+            if matches!(
+                message,
+                browse::Message::ToggleMenu | browse::Message::CloseMenu
+            ) {
+                return match self.stashed.as_mut() {
+                    Some(browser) => browser.update(message).map(Message::Browse),
+                    None => Task::none(),
+                };
+            }
+            if let Some(browser) = self.stashed.take() {
+                self.screen = Screen::Browse(browser);
+            }
+        }
         let Screen::Browse(browser) = &mut self.screen else {
             return Task::none();
         };
@@ -1820,6 +1838,36 @@ impl App {
             }
             Screen::Watch(watch) => return watch.view().map(Message::Watch),
             Screen::Read(reader) => return reader.view().map(Message::Reader),
+            Screen::About | Screen::Downloads if self.stashed.is_some() => {
+                let inner = if matches!(self.screen, Screen::About) {
+                    self.about_view()
+                } else {
+                    let signed_in = self.browser().map(|b| b.server_id.as_str());
+                    self.downloads
+                        .view(self.lang, signed_in)
+                        .map(Message::Downloads)
+                };
+                let browser = self.stashed.as_ref().expect("checked above");
+                let body = column![
+                    space().height(Length::Fixed(browse::NAV_H)),
+                    widget::vertical_scroll(inner).height(Length::Fill),
+                ];
+                let mut layers = stack![body, browser.nav_elsewhere().map(Message::Browse)];
+                if let Some(menu) = browser.overlay() {
+                    layers = layers.push(menu.map(Message::Browse));
+                }
+                let mut page = column![layers.height(Length::Fill)];
+                if let Some(audio) = &self.audio {
+                    page = page.push(audio.view(browser.image_cache()).map(Message::Audio));
+                }
+                if let Some(book) = &self.book {
+                    page = page.push(book.view(browser.image_cache()).map(Message::Book));
+                }
+                if let Some(bar) = self.update_bar() {
+                    page = page.push(bar);
+                }
+                return widget::page(page);
+            }
             Screen::About => self.about_view(),
             Screen::Downloads => {
                 let signed_in = self.browser().map(|b| b.server_id.as_str());
@@ -1829,7 +1877,11 @@ impl App {
             }
         };
         widget::page(
-            column![self.top_bar(), scrollable(body).height(Length::Fill)].push(self.update_bar()),
+            column![
+                self.top_bar(),
+                widget::vertical_scroll(body).height(Length::Fill)
+            ]
+            .push(self.update_bar()),
         )
     }
 
@@ -2223,45 +2275,96 @@ impl App {
 
     fn about_view(&self) -> Element<'_, Message> {
         let version = format!("{} {}", self.t("about.version"), lisek_core::VERSION);
-        let card = column![
-            svg(brand::logo_mark())
-                .width(Length::Fixed(96.0))
-                .height(Length::Fixed(96.0)),
-            widget::page_title(self.t("nav.about")),
-            text(version).size(font::SM).color(color::TEXT_BODY),
+        let about = column![
+            row![
+                svg(brand::logo_mark())
+                    .width(Length::Fixed(56.0))
+                    .height(Length::Fixed(56.0)),
+                column![
+                    text("LisekMovie").size(font::LG).font(widget::semibold()),
+                    text(version).size(font::SM).color(color::TEXT_BODY),
+                ]
+                .spacing(2),
+            ]
+            .spacing(gap::S4)
+            .align_y(Alignment::Center),
             widget::muted(self.t("about.privacy")),
             self.player_status(),
             self.update_status(),
         ]
-        .spacing(gap::S3)
-        .align_x(Alignment::Center);
-        let mut settings = column![widget::page_title(self.t("nav.settings"))].spacing(gap::S4);
+        .spacing(gap::S3);
+
+        let mut page = column![
+            column![
+                text(self.t("nav.settings"))
+                    .size(font::XL3)
+                    .font(widget::semibold())
+                    .color(color::TEXT_STRONG),
+                widget::muted(self.t("settings.subtitle")),
+            ]
+            .spacing(gap::S1),
+        ]
+        .spacing(gap::S6);
         if let Some(profile) = self.profile_view() {
-            settings = settings.push(profile);
+            page = page.push(settings_card(None, profile));
         }
-        settings =
-            settings.push(crate::settings::view(self.lang, &self.settings).map(Message::Settings));
+        page = page.push(settings_card(
+            Some((Icon::Play, self.t("settings.playback"))),
+            crate::settings::playback(self.lang, &self.settings).map(Message::Settings),
+        ));
+        let mut app =
+            column![crate::settings::application(self.lang, &self.settings).map(Message::Settings)]
+                .spacing(gap::S4);
         if self.restart_needed {
-            settings = settings.push(
+            app = app.push(
                 text(self.t("settings.restart_needed"))
                     .size(font::SM)
                     .color(color::GOLD),
             );
         }
-        let page = column![
-            container(settings)
-                .padding(gap::S6)
-                .width(Length::Fill)
-                .style(style::container_card),
-            container(card).center_x(Length::Fill),
-            container(
-                widget::secondary_button(self.t("common.back")).on_press(Message::CloseAbout)
-            )
-            .center_x(Length::Fill),
-        ]
-        .spacing(gap::S6);
-        self.content(page)
+        page = page.push(settings_card(
+            Some((Icon::Settings, self.t("settings.app"))),
+            app,
+        ));
+        page = page.push(settings_card(
+            Some((Icon::Info, self.t("nav.about"))),
+            about,
+        ));
+        if self.stashed.is_none() {
+            page = page.push(
+                widget::secondary_button(self.t("common.back")).on_press(Message::CloseAbout),
+            );
+        }
+        // Web `max-w-3xl` settings column.
+        container(container(page).max_width(768))
+            .center_x(Length::Fill)
+            .padding(Padding::from([gap::S8, gap::S8]))
+            .into()
     }
+}
+
+/// A section of the settings screen (web `.card` with `.card-title`).
+fn settings_card<'a>(
+    title: Option<(Icon, &'a str)>,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut inner = column![].spacing(gap::S4);
+    if let Some((glyph, label)) = title {
+        inner = inner.push(
+            row![
+                widget::icon(glyph, 20.0, color::GOLD),
+                text(label).size(font::LG).font(widget::semibold()),
+            ]
+            .spacing(gap::S2)
+            .align_y(Alignment::Center),
+        );
+    }
+    inner = inner.push(body);
+    container(inner)
+        .padding(gap::S6)
+        .width(Length::Fill)
+        .style(style::container_card)
+        .into()
 }
 
 impl App {
@@ -2269,45 +2372,58 @@ impl App {
     fn profile_view(&self) -> Option<Element<'_, Message>> {
         let browser = self.browser()?;
         let me = browser.me.as_ref()?;
+        let busy = self.profile.busy;
         let mut buttons = row![
-            widget::secondary_button(self.t("profile.change_avatar"))
-                .on_press_maybe((!self.profile.busy).then_some(Message::PickAvatar)),
+            button(
+                row![
+                    widget::icon(Icon::Camera, 16.0, color::BASE),
+                    text(self.t("profile.change_avatar")).size(font::SM),
+                ]
+                .spacing(gap::S1_5)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([gap::S2, gap::S4]))
+            .style(style::button_primary)
+            .on_press_maybe((!busy).then_some(Message::PickAvatar)),
         ]
         .spacing(gap::S2);
-        if me.avatar_url.is_some() {
-            buttons = buttons.push(
-                widget::secondary_button(self.t("profile.remove_avatar"))
-                    .on_press_maybe((!self.profile.busy).then_some(Message::RemoveAvatar)),
-            );
-        }
+        buttons = buttons.push(
+            button(
+                row![
+                    widget::icon(Icon::Trash, 16.0, color::ERROR),
+                    text(self.t("profile.remove_avatar")).size(font::SM),
+                ]
+                .spacing(gap::S1_5)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([gap::S2, gap::S4]))
+            .style(style::button_secondary)
+            .on_press_maybe((!busy && me.avatar_url.is_some()).then_some(Message::RemoveAvatar)),
+        );
         let mut info = column![
             text(me.user.username.clone())
-                .size(font::LG)
+                .size(font::XL)
                 .font(widget::semibold()),
             text(browser.server_name.clone())
                 .size(font::SM)
                 .color(color::TEXT_MUTED),
-            buttons,
+            container(buttons).padding(Padding::ZERO.top(gap::S2)),
+            widget::muted(self.t("profile.avatar_hint")),
         ]
-        .spacing(gap::S2);
-        if self.profile.busy {
+        .spacing(gap::S1);
+        if busy {
             info = info.push(widget::muted(self.t("common.loading")));
         }
         if let Some(error) = &self.profile.error {
             info = info.push(text(error.clone()).size(font::SM).color(color::ERROR));
         }
         Some(
-            column![
-                widget::section_title(self.t("profile.title")),
-                row![
-                    browse::avatar(browser.image_cache(), me, 72.0).map(Message::Browse),
-                    info
-                ]
-                .spacing(gap::S4)
-                .align_y(Alignment::Center),
-                widget::muted(self.t("profile.avatar_hint")),
+            row![
+                browse::avatar(browser.image_cache(), me, 112.0).map(Message::Browse),
+                info
             ]
-            .spacing(gap::S3)
+            .spacing(gap::S6)
+            .align_y(Alignment::Center)
             .into(),
         )
     }

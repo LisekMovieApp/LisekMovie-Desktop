@@ -1,5 +1,6 @@
 //! Widget styles. Every function maps a widget status to tokens.
 
+use iced::widget::scrollable as scroll;
 use iced::widget::{button, container, svg, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
@@ -589,5 +590,97 @@ pub fn pick_list(
         handle_color: color::TEXT_MUTED,
         background: Background::Color(color::SURFACE_RAISED),
         border: border(line, 1.0, radius::MD),
+    }
+}
+
+/// Thin gold scrollbars (web `layout.css`: muted gold thumb on a clear
+/// track, bright gold on hover or while dragged).
+pub fn scrollable(_theme: &Theme, status: scroll::Status) -> scroll::Style {
+    let rail = |hot: bool| scroll::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scroll::Scroller {
+            background: Background::Color(if hot { color::GOLD } else { color::GOLD_DIM }),
+            border: border(Color::TRANSPARENT, 0.0, 999.0),
+        },
+    };
+    let (horizontal, vertical) = match status {
+        scroll::Status::Active { .. } => (false, false),
+        scroll::Status::Hovered {
+            is_horizontal_scrollbar_hovered,
+            is_vertical_scrollbar_hovered,
+            ..
+        } => (
+            is_horizontal_scrollbar_hovered,
+            is_vertical_scrollbar_hovered,
+        ),
+        scroll::Status::Dragged {
+            is_horizontal_scrollbar_dragged,
+            is_vertical_scrollbar_dragged,
+            ..
+        } => (
+            is_horizontal_scrollbar_dragged,
+            is_vertical_scrollbar_dragged,
+        ),
+    };
+    scroll::Style {
+        container: container::Style::default(),
+        vertical_rail: rail(vertical),
+        horizontal_rail: rail(horizontal),
+        gap: None,
+        auto_scroll: scroll::AutoScroll {
+            background: Background::Color(Color {
+                a: 0.9,
+                ..color::SURFACE
+            }),
+            border: border(color::BORDER, 1.0, 999.0),
+            shadow: Shadow::default(),
+            icon: color::TEXT_BODY,
+        },
+    }
+}
+
+/// A letter of the vertical A–Z rail: gold disc when picked, a faint disc
+/// on hover.
+pub fn button_letter(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let fill = match (on, status) {
+            (true, _) => Some(Background::Color(color::GOLD)),
+            (false, button::Status::Hovered | button::Status::Pressed) => {
+                Some(Background::Color(Color::from_rgba8(0xff, 0xff, 0xff, 0.10)))
+            }
+            _ => None,
+        };
+        button::Style {
+            background: fill,
+            text_color: color::TEXT_BODY,
+            border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Filter pill (web: `bg-gold text-black` when on, `bg-white/5` off).
+pub fn button_pill(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (fill, text) = match (on, status) {
+            (true, _) => (color::GOLD, color::BASE),
+            (false, button::Status::Hovered | button::Status::Pressed) => (
+                Color::from_rgba8(0xff, 0xff, 0xff, 0.10),
+                color::TEXT_PRIMARY,
+            ),
+            (false, _) => (
+                Color::from_rgba8(0xff, 0xff, 0xff, 0.05),
+                color::TEXT_SECONDARY,
+            ),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: text,
+            border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }

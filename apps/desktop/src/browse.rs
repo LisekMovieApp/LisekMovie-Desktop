@@ -47,6 +47,8 @@ const PERSON_H: f32 = 210.0;
 /// Height of the top bar. It lies over the page, so pages without a hero
 /// start this far down.
 pub const NAV_H: f32 = 72.0;
+/// Web `max-w-6xl` (1152 px, side padding included).
+const PAGE_MAX: f32 = 1152.0;
 /// Items the home hero rotates through, and how often (web `HeroBanner`).
 const HERO_ITEMS: usize = 5;
 const HERO_ROTATE: Duration = Duration::from_secs(9);
@@ -124,6 +126,19 @@ struct ItemState {
     /// Subtitle picked before playing (track id, empty for none); `None`:
     /// the player's own choice.
     subtitle_pick: Option<String>,
+}
+
+/// An entry of the library grid's sort list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortChoice {
+    sort: LibrarySort,
+    label: String,
+}
+
+impl std::fmt::Display for SortChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 /// An entry of a track picker on the detail page.
@@ -215,6 +230,10 @@ pub enum Message {
     ImageWanted(String, Shape),
     // Library controls.
     Sort(LibrarySort),
+    /// Picked in the grid's sort list.
+    SortPicked(SortChoice),
+    /// Grid density: `true` for the compact view.
+    Density(bool),
     Letter(Option<String>),
     PageTo(u32),
     // Item controls.
@@ -271,6 +290,8 @@ pub struct Browser {
     /// Hero slide shown, and whether the user paused the rotation.
     hero_index: usize,
     hero_paused: bool,
+    /// Compact library grid (smaller posters).
+    compact: bool,
     /// Items with a download: `true` when complete (set by the app).
     pub downloaded: HashMap<String, bool>,
 }
@@ -328,6 +349,7 @@ impl Browser {
             menu_open: false,
             hero_index: 0,
             hero_paused: false,
+            compact: false,
             downloaded: HashMap::new(),
         };
         let libraries = {
@@ -1226,6 +1248,11 @@ impl Browser {
                 q.sort = sort;
                 q.page = 1;
             }),
+            Message::SortPicked(choice) => self.update(Message::Sort(choice.sort)),
+            Message::Density(compact) => {
+                self.compact = compact;
+                Task::none()
+            }
             Message::Letter(letter) => self.change_query(|q| {
                 q.letter = letter;
                 q.page = 1;
@@ -1338,6 +1365,16 @@ impl Browser {
 
     /// The navigation bar: logo, home, libraries, search, server and account.
     pub fn nav(&self) -> Element<'_, Message> {
+        self.nav_bar(false)
+    }
+
+    /// The top bar over another screen (settings, downloads): solid, no
+    /// tab marked.
+    pub fn nav_elsewhere(&self) -> Element<'_, Message> {
+        self.nav_bar(true)
+    }
+
+    fn nav_bar(&self, elsewhere: bool) -> Element<'_, Message> {
         let logo = button(
             iced::widget::svg(brand::logo_full())
                 .height(Length::Fixed(lisek_ui::theme::tokens::size::NAV_LOGO_WIDE))
@@ -1351,18 +1388,19 @@ impl Browser {
         let mut tabs = Row::new().spacing(gap::S1).align_y(Alignment::Center);
         tabs = tabs.push(nav_link(
             self.t("nav.home"),
-            matches!(self.page, Page::Home(_)),
+            !elsewhere && matches!(self.page, Page::Home(_)),
             Message::Home,
         ));
         for library in self.libraries.iter().filter(|l| {
             l.is_video() || matches!(l.library_type.as_str(), "music" | "audiobooks" | "ebooks")
         }) {
-            let active = match &self.page {
-                Page::Library(state) => state.library.id == library.id,
-                Page::Music(page) => page.library_id() == library.id,
-                Page::Books(page) => page.library_id() == library.id,
-                _ => false,
-            };
+            let active = !elsewhere
+                && match &self.page {
+                    Page::Library(state) => state.library.id == library.id,
+                    Page::Music(page) => page.library_id() == library.id,
+                    Page::Books(page) => page.library_id() == library.id,
+                    _ => false,
+                };
             tabs = tabs.push(nav_link(
                 &library.name,
                 active,
@@ -1371,7 +1409,7 @@ impl Browser {
         }
         tabs = tabs.push(nav_link(
             self.t("nav.my_list"),
-            matches!(self.page, Page::MyList(_)),
+            !elsewhere && matches!(self.page, Page::MyList(_)),
             Message::OpenMyList,
         ));
         let tabs = scrollable(tabs)
@@ -1411,7 +1449,9 @@ impl Browser {
             .height(Length::Fixed(NAV_H))
             .center_y(Length::Fixed(NAV_H))
             .width(Length::Fill)
-            .style(style::container_navbar(self.scrolled || !self.under_nav()))
+            .style(style::container_navbar(
+                elsewhere || self.scrolled || !self.under_nav(),
+            ))
             .into()
     }
 
@@ -1514,7 +1554,10 @@ impl Browser {
             Page::Music(page) => {
                 self.page_padded(page.view(self.lang, &self.images).map(Message::Music))
             }
-            Page::Books(page) => self.page_padded(page.view(&self.images).map(Message::Books)),
+            Page::Books(page) => centered(
+                self.page_padded(page.view(&self.images).map(Message::Books)),
+                PAGE_MAX,
+            ),
         };
         let mut page = column![];
         if !self.under_nav() {
@@ -1526,7 +1569,7 @@ impl Browser {
             );
         }
         page = page.push(body);
-        scrollable(page.padding(Padding::ZERO.bottom(gap::S12)))
+        widget::vertical_scroll(page.padding(Padding::ZERO.bottom(gap::S12)))
             .id(PAGE_SCROLL)
             .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
             .height(Length::Fill)
@@ -2133,8 +2176,17 @@ impl Browser {
     }
 
     fn poster_card<'a>(&'a self, item: &'a MediaItem) -> Element<'a, Message> {
+        self.poster_card_sized(item, POSTER_W, POSTER_H)
+    }
+
+    fn poster_card_sized<'a>(
+        &'a self,
+        item: &'a MediaItem,
+        width: f32,
+        height: f32,
+    ) -> Element<'a, Message> {
         let mut poster: Vec<Element<'a, Message>> =
-            vec![self.picture(&item.poster_url, POSTER_W, POSTER_H, ContentFit::Cover)];
+            vec![self.picture(&item.poster_url, width, height, ContentFit::Cover)];
         if let Some(badge) = item.badge.as_deref().and_then(|b| self.badge_text(b)) {
             poster.push(
                 container(
@@ -2153,7 +2205,7 @@ impl Browser {
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(2)
-        .width(Length::Fixed(POSTER_W))
+        .width(Length::Fixed(width))
         .clip(true);
         if let Some(sub) = self.card_subtitle(item) {
             caption = caption.push(text(sub).size(font::XS).color(color::TEXT_MUTED));
@@ -2230,7 +2282,7 @@ impl Browser {
         if let Some(sub) = state.library.subtitle.as_deref() {
             title = title.push(widget::muted(sub));
         }
-        page = page.push(self.padded(title));
+        page = page.push(centered(self.padded(title), PAGE_MAX));
 
         // The rows only make sense on the unfiltered first page.
         let plain = state.query.page <= 1 && state.query.letter.is_none();
@@ -2241,7 +2293,7 @@ impl Browser {
                 ("library.row_popular", &rows.popular),
             ] {
                 if !items.is_empty() {
-                    page = page.push(self.poster_row(self.t(key).replace("{name}", name), items));
+                    page = page.push(self.wide_row(self.t(key).replace("{name}", name), items));
                 }
             }
         }
@@ -2250,58 +2302,92 @@ impl Browser {
         all = all.push(widget::section_title(
             self.t("library.all_items_title").replace("{name}", name),
         ));
-        all = all.push(self.library_controls(state));
-        match &state.page {
-            Load::Loading => all = all.push(self.loading()),
-            Load::Failed(e) => all = all.push(self.failure(e)),
+        let (card_w, card_h) = if self.compact {
+            (120.0, 180.0)
+        } else {
+            (POSTER_W, POSTER_H)
+        };
+        let grid: Element<'a, Message> = match &state.page {
+            Load::Loading => self.loading(),
+            Load::Failed(e) => self.failure(e),
             Load::Ready(result) if result.items.is_empty() => {
-                all = all.push(widget::muted(self.t("library.empty")));
+                widget::muted(self.t("library.empty")).into()
             }
             Load::Ready(result) => {
-                all = all.push(
-                    Row::with_children(result.items.iter().map(|i| self.poster_card(i)))
-                        .spacing(gap::S2)
-                        .wrap()
-                        .vertical_spacing(gap::S4),
-                );
-                all = all.push(self.pager(result));
+                all = all.push(self.library_toolbar(state, result));
+                column![
+                    Row::with_children(
+                        result
+                            .items
+                            .iter()
+                            .map(|i| self.poster_card_sized(i, card_w, card_h))
+                    )
+                    .spacing(gap::S2)
+                    .wrap()
+                    .vertical_spacing(gap::S4),
+                    container(self.pager(result)).center_x(Length::Fill),
+                ]
+                .spacing(gap::S6)
+                .into()
             }
-        }
+        };
+        all = all.push(
+            row![container(grid).width(Length::Fill), self.letter_rail(state)].spacing(gap::S4),
+        );
         page = page.push(self.padded(all));
         page.into()
     }
 
-    fn library_controls<'a>(&'a self, state: &'a LibraryState) -> Element<'a, Message> {
-        let sorts = Row::with_children(
-            [
-                (LibrarySort::TitleAsc, "library.sort_title_asc"),
-                (LibrarySort::TitleDesc, "library.sort_title_desc"),
-                (LibrarySort::Recent, "library.sort_recent"),
+    /// Above the grid (web `LibraryAllSection`): range with arrows, sort
+    /// list and view density.
+    fn library_toolbar<'a>(
+        &'a self,
+        state: &'a LibraryState,
+        page: &LibraryPage,
+    ) -> Element<'a, Message> {
+        let sorts: Vec<SortChoice> = [
+            (LibrarySort::TitleAsc, "library.sort_title_asc"),
+            (LibrarySort::TitleDesc, "library.sort_title_desc"),
+            (LibrarySort::Recent, "library.sort_recent"),
+        ]
+        .into_iter()
+        .map(|(sort, key)| SortChoice {
+            sort,
+            label: self.t(key).to_owned(),
+        })
+        .collect();
+        let selected = sorts.iter().find(|c| c.sort == state.query.sort).cloned();
+        let density = |compact: bool, key| {
+            button(text(self.t(key)).size(font::SM))
+                .padding(Padding::from([6.0, gap::S2]))
+                .style(style::button_chip(self.compact == compact))
+                .on_press(Message::Density(compact))
+        };
+        row![
+            self.pager_arrows(page),
+            tooltip(
+                pick_list(sorts, selected, Message::SortPicked)
+                    .text_size(font::SM)
+                    .padding(Padding::from([6.0, gap::S2]))
+                    .style(style::pick_list),
+                tip_owned(self.t("library.sort_label").to_owned()),
+                tooltip::Position::Bottom,
+            ),
+            row![
+                density(false, "library.view_comfortable"),
+                density(true, "library.view_compact"),
             ]
-            .into_iter()
-            .map(|(sort, key)| chip(self.t(key), state.query.sort == sort, Message::Sort(sort))),
-        )
-        .spacing(gap::S2);
-
-        let mut letters = Row::new().spacing(gap::S1).push(chip(
-            self.t("browse.all_letters"),
-            state.query.letter.is_none(),
-            Message::Letter(None),
-        ));
-        for entry in &state.letters {
-            let active = state.query.letter.as_deref() == Some(entry.letter.as_str());
-            letters = letters.push(chip(
-                &entry.letter,
-                active,
-                Message::Letter(Some(entry.letter.clone())),
-            ));
-        }
-        column![sorts, letters.wrap().vertical_spacing(gap::S1)]
-            .spacing(gap::S3)
-            .into()
+            .spacing(gap::S1),
+        ]
+        .spacing(gap::S3)
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(gap::S2)
+        .into()
     }
 
-    fn pager<'a>(&self, page: &LibraryPage) -> Element<'a, Message> {
+    /// "1–60 of 240" with previous and next arrows.
+    fn pager_arrows<'a>(&self, page: &LibraryPage) -> Element<'a, Message> {
         let size = u64::from(page.page_size.max(1));
         let from = (u64::from(page.page.max(1)) - 1) * size + 1;
         let to = (from + page.items.len() as u64).saturating_sub(1);
@@ -2311,16 +2397,83 @@ impl Browser {
             .replace("{to}", &to.to_string())
             .replace("{total}", &page.total.to_string());
         let current = page.page.max(1);
+        let arrow = |glyph, key, target: Option<Message>| {
+            tooltip(
+                button(
+                    container(widget::icon(glyph, 16.0, color::TEXT_STRONG))
+                        .center(Length::Fixed(32.0)),
+                )
+                .padding(0)
+                .style(style::button_secondary)
+                .on_press_maybe(target),
+                tip_owned(self.t(key).to_owned()),
+                tooltip::Position::Bottom,
+            )
+        };
         row![
-            widget::secondary_button(self.t("library.prev"))
-                .on_press_maybe((current > 1).then_some(Message::PageTo(current - 1))),
             text(range).size(font::SM).color(color::TEXT_MUTED),
-            widget::secondary_button(self.t("library.next"))
-                .on_press_maybe(page.has_more().then_some(Message::PageTo(current + 1))),
+            row![
+                arrow(
+                    Icon::ChevronLeft,
+                    "library.prev",
+                    (current > 1).then_some(Message::PageTo(current - 1))
+                ),
+                arrow(
+                    Icon::ChevronRight,
+                    "library.next",
+                    page.has_more().then_some(Message::PageTo(current + 1))
+                ),
+            ]
+            .spacing(gap::S1),
         ]
-        .spacing(gap::S4)
+        .spacing(gap::S3)
         .align_y(Alignment::Center)
         .into()
+    }
+
+    /// The bottom pager: arrows around "1–60 of 240".
+    fn pager<'a>(&self, page: &LibraryPage) -> Element<'a, Message> {
+        self.pager_arrows(page)
+    }
+
+    /// `#` and A–Z down the grid's right edge (web `AlphaPicker`, vertical).
+    /// Letters without titles are dimmed; the picked one filters the grid,
+    /// a second click shows everything again.
+    fn letter_rail<'a>(&self, state: &LibraryState) -> Element<'a, Message> {
+        let active = state.query.letter.as_deref();
+        let mut rail = Column::new().spacing(1).align_x(Alignment::Center);
+        for letter in std::iter::once('#').chain('A'..='Z') {
+            let key = letter.to_string();
+            let available = state.letters.iter().any(|l| l.letter == key);
+            let on = active == Some(key.as_str());
+            let tone = if on {
+                color::BASE
+            } else if available {
+                color::TEXT_BODY
+            } else {
+                color::TEXT_DISABLED
+            };
+            let target = if on {
+                Message::Letter(None)
+            } else {
+                Message::Letter(Some(key.clone()))
+            };
+            rail = rail.push(
+                button(
+                    container(
+                        text(key)
+                            .size(font::XS)
+                            .font(widget::semibold())
+                            .color(tone),
+                    )
+                    .center(Length::Fixed(22.0)),
+                )
+                .padding(0)
+                .style(style::button_letter(on))
+                .on_press_maybe(available.then_some(target)),
+            );
+        }
+        container(rail).padding(Padding::ZERO.top(44.0)).into()
     }
 
     // -- item
@@ -3170,14 +3323,17 @@ impl Browser {
         .spacing(gap::S3)
         .wrap()
         .vertical_spacing(gap::S4);
-        self.page_padded(
-            column![
-                self.back_button(),
-                header,
-                widget::section_title(self.t("person.filmography")),
-                films
-            ]
-            .spacing(gap::S6),
+        centered(
+            self.page_padded(
+                column![
+                    self.back_button(),
+                    header,
+                    widget::section_title(self.t("person.filmography")),
+                    films
+                ]
+                .spacing(gap::S6),
+            ),
+            PAGE_MAX,
         )
     }
 
@@ -3349,6 +3505,14 @@ fn continue_image(entry: &WatchState) -> String {
     format!("/api/media/{}/{kind}", entry.id)
 }
 
+/// Centres a block in a column of at most `max` pixels (web
+/// `mx-auto max-w-*`).
+fn centered<'a>(inner: impl Into<Element<'a, Message>>, max: f32) -> Element<'a, Message> {
+    container(container(inner).max_width(max))
+        .center_x(Length::Fill)
+        .into()
+}
+
 fn carousel<'a>(cards: impl Iterator<Item = Element<'a, Message>>) -> Element<'a, Message> {
     scrollable(Row::with_children(cards).spacing(gap::S2))
         .direction(scrollable::Direction::Horizontal(
@@ -3357,6 +3521,7 @@ fn carousel<'a>(cards: impl Iterator<Item = Element<'a, Message>>) -> Element<'a
                 .scroller_width(4)
                 .margin(2),
         ))
+        .style(style::scrollable)
         .spacing(gap::S2)
         .width(Length::Fill)
         .into()

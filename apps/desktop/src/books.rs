@@ -8,7 +8,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use iced::widget::{Column, Row, Space, button, column, container, image, row, text, text_input};
+use iced::widget::{
+    Column, Row, Space, button, column, container, image, pick_list, row, text, text_input,
+};
 use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
 
 use lisek_core::{
@@ -92,11 +94,33 @@ enum Detail {
     Ebook(Load<EbookDetail>),
 }
 
+/// An entry of the sort or group list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    value: &'static str,
+    label: &'static str,
+}
+
+impl std::fmt::Display for Pick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+/// Grouping of the list (web: none, by author, by series).
+const GROUPS: [(&str, &str); 3] = [
+    ("none", "books.group_none"),
+    ("author", "books.group_author"),
+    ("series", "books.group_series"),
+];
+
 /// Messages of the book pages.
 #[derive(Debug, Clone)]
 pub enum Message {
     Filter(&'static str),
     Sort(&'static str),
+    SortPicked(Pick),
+    Group(Pick),
     Query(String),
     QueryFire(u64),
     ListLoaded(u64, Box<Result<List, ApiError>>),
@@ -130,6 +154,8 @@ pub struct BooksPage {
     kind: Kind,
     filter: &'static str,
     sort: &'static str,
+    /// "none", "author" or "series"; grouping is done here, on the list.
+    group: &'static str,
     query: String,
     seq: u64,
     list: Load<List>,
@@ -179,6 +205,7 @@ impl BooksPage {
             kind,
             filter: "",
             sort: "title",
+            group: "none",
             query: String::new(),
             seq: 0,
             list: Load::Loading,
@@ -280,6 +307,11 @@ impl BooksPage {
             Message::Sort(sort) => {
                 self.sort = sort;
                 (self.load_list(), Vec::new())
+            }
+            Message::SortPicked(pick) => self.update(Message::Sort(pick.value)),
+            Message::Group(pick) => {
+                self.group = pick.value;
+                none
             }
             Message::Query(value) => {
                 self.query = value;
@@ -538,24 +570,42 @@ impl BooksPage {
             return page.into();
         }
 
-        let chips = |items: &[(&'static str, &'static str)], active: &str, sort: bool| {
-            Row::with_children(items.iter().map(|(value, key)| {
-                let value = *value;
-                button(text(t(key)).size(font::SM))
-                    .padding(Padding::from([gap::S1, gap::S3]))
-                    .style(style::button_chip(value == active))
-                    .on_press(if sort {
-                        Message::Sort(value)
-                    } else {
-                        Message::Filter(value)
-                    })
-                    .into()
-            }))
-            .spacing(gap::S2)
+        // One row, as on the web: filters, search, sort and group lists.
+        let filters = Row::with_children(self.kind.filters().iter().map(|(value, key)| {
+            let value = *value;
+            button(text(t(key)).size(font::SM))
+                .padding(Padding::from([gap::S1, gap::S3]))
+                .style(style::button_pill(value == self.filter))
+                .on_press(Message::Filter(value))
+                .into()
+        }))
+        .spacing(gap::S2);
+        let sorts: Vec<Pick> = self
+            .kind
+            .sorts()
+            .iter()
+            .map(|(value, key)| Pick {
+                value,
+                label: t(key),
+            })
+            .collect();
+        let sort = sorts.iter().find(|p| p.value == self.sort).cloned();
+        let groups: Vec<Pick> = GROUPS
+            .iter()
+            .map(|(value, key)| Pick {
+                value,
+                label: t(key),
+            })
+            .collect();
+        let group = groups.iter().find(|p| p.value == self.group).cloned();
+        let labelled = |key, list: Element<'a, Message>| -> Element<'a, Message> {
+            row![widget::muted(t(key)), list]
+                .spacing(gap::S2)
+                .align_y(Alignment::Center)
+                .into()
         };
         let controls = row![
-            chips(&self.kind.filters(), self.filter, false),
-            Space::new().width(Length::Fill),
+            filters,
             text_input(
                 t(match self.kind {
                     Kind::Audio => "books.search_audio",
@@ -565,22 +615,33 @@ impl BooksPage {
             )
             .on_input(Message::Query)
             .style(style::input)
-            .padding(gap::S2)
+            .padding(Padding::from([6.0, gap::S2]))
             .size(font::SM)
-            .width(Length::Fixed(280.0)),
+            .width(Length::Fixed(200.0)),
+            labelled(
+                "books.sort",
+                pick_list(sorts, sort, Message::SortPicked)
+                    .text_size(font::SM)
+                    .padding(Padding::from([6.0, gap::S2]))
+                    .style(style::pick_list)
+                    .into()
+            ),
+            labelled(
+                "books.group",
+                pick_list(groups, group, Message::Group)
+                    .text_size(font::SM)
+                    .padding(Padding::from([6.0, gap::S2]))
+                    .style(style::pick_list)
+                    .into()
+            ),
         ]
         .spacing(gap::S3)
-        .align_y(Alignment::Center);
-        let sorts = row![
-            widget::muted(t("books.sort")),
-            chips(&self.kind.sorts(), self.sort, true)
-        ]
-        .spacing(gap::S3)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(gap::S2);
         page = page
             .push(widget::page_title(self.library.name.as_str()))
-            .push(controls)
-            .push(sorts);
+            .push(controls);
         page = page.push(match &self.list {
             Load::Ready(list) => self.grid(images, list),
             other => status(lang, other),
@@ -590,37 +651,42 @@ impl BooksPage {
 
     fn grid<'a>(&'a self, images: &'a Images, list: &'a List) -> Element<'a, Message> {
         let t = |key| tr(self.lang, key);
-        let cards: Vec<Element<'a, Message>> = match list {
+        // (group name, author, series, series index, card)
+        let entries: Vec<Entry<'a>> = match list {
             List::Audio(books) => books
                 .iter()
                 .map(|b| {
-                    book_card(
+                    let card = book_card_full(
                         images,
                         b.cover_url(),
                         Shape::Square,
                         &b.title,
-                        b.author.clone().unwrap_or_default(),
+                        &[],
+                        byline(&b.author, &b.series, b.series_index),
                         b.fraction(),
                         Message::Open(b.id.clone()),
-                    )
+                    );
+                    (b.author.clone(), b.series.clone(), b.series_index, card)
                 })
                 .collect(),
             List::Ebook(books) => books
                 .iter()
                 .map(|b| {
-                    book_card(
+                    let card = book_card_full(
                         images,
                         b.cover_url(),
                         Shape::Poster,
                         &b.title,
-                        b.author.clone().unwrap_or_default(),
+                        &b.formats,
+                        byline(&b.author, &b.series, b.series_index),
                         b.progress(),
                         Message::Open(b.id.clone()),
-                    )
+                    );
+                    (b.author.clone(), b.series.clone(), b.series_index, card)
                 })
                 .collect(),
         };
-        if cards.is_empty() {
+        if entries.is_empty() {
             let key = if self.query.is_empty() && self.filter.is_empty() {
                 match self.kind {
                     Kind::Audio => "books.empty_audio",
@@ -631,12 +697,83 @@ impl BooksPage {
             };
             return widget::muted(t(key)).into();
         }
-        Row::with_children(cards)
-            .spacing(gap::S4)
-            .wrap()
-            .vertical_spacing(gap::S4)
-            .into()
+        let wall = |cards: Vec<Element<'a, Message>>| -> Element<'a, Message> {
+            Row::with_children(cards)
+                .spacing(gap::S4)
+                .wrap()
+                .vertical_spacing(gap::S4)
+                .into()
+        };
+        if self.group == "none" {
+            return wall(entries.into_iter().map(|e| e.3).collect());
+        }
+        // Web `groupBy`: named groups A–Z, the unnamed one last; a series
+        // in its reading order.
+        let by_series = self.group == "series";
+        let mut groups: Vec<Group<'a>> = Vec::new();
+        for (author, series, index, card) in entries {
+            let name = if by_series { series } else { author }
+                .map(|n| n.trim().to_owned())
+                .unwrap_or_default();
+            match groups.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, cards)) => cards.push((index, card)),
+                None => groups.push((name, vec![(index, card)])),
+            }
+        }
+        groups.sort_by(|(a, _), (b, _)| match (a.is_empty(), b.is_empty()) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => a.to_lowercase().cmp(&b.to_lowercase()),
+        });
+        let mut column = Column::new().spacing(gap::S6);
+        for (name, mut cards) in groups {
+            if by_series {
+                cards.sort_by(|a, b| {
+                    a.0.unwrap_or(1e9)
+                        .partial_cmp(&b.0.unwrap_or(1e9))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+            let title = if !name.is_empty() {
+                name
+            } else if by_series {
+                t("books.no_series").to_owned()
+            } else {
+                t("books.no_author").to_owned()
+            };
+            column = column.push(
+                column![
+                    widget::section_title(title),
+                    wall(cards.into_iter().map(|c| c.1).collect())
+                ]
+                .spacing(gap::S3),
+            );
+        }
+        column.into()
     }
+}
+
+/// A card of the list with what grouping needs: author, series, index.
+type Entry<'a> = (
+    Option<String>,
+    Option<String>,
+    Option<f64>,
+    Element<'a, Message>,
+);
+
+/// A named group of cards, each with its series index.
+type Group<'a> = (String, Vec<(Option<f64>, Element<'a, Message>)>);
+
+/// "Author · Series #2" under a book card.
+fn byline(author: &Option<String>, series: &Option<String>, index: Option<f64>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(author) = author.as_deref().filter(|a| !a.is_empty()) {
+        parts.push(author.to_owned());
+    }
+    if let Some(series) = series_text(series, index) {
+        parts.push(series);
+    }
+    parts.join(" · ")
 }
 
 fn back_button<'a>(label: &'a str) -> Element<'a, Message> {
@@ -690,6 +827,17 @@ pub fn cover<'a, M: 'a>(
     shape: Shape,
     width: f32,
 ) -> Element<'a, M> {
+    cover_titled(images, path, shape, width, None)
+}
+
+/// A cover; without a picture, the icon with the title under it.
+pub fn cover_titled<'a, M: 'a>(
+    images: &'a Images,
+    path: Option<&str>,
+    shape: Shape,
+    width: f32,
+    title: Option<&'a str>,
+) -> Element<'a, M> {
     let (w, h) = cover_size(shape, width);
     match path.and_then(|p| images.get(p)) {
         Some(picture) => image(picture.handle.clone())
@@ -698,15 +846,28 @@ pub fn cover<'a, M: 'a>(
             .height(Length::Fixed(h))
             .border_radius(6.0)
             .into(),
-        None => container(widget::icon(
-            if shape == Shape::Square {
-                Icon::Headphones
-            } else {
-                Icon::Book
-            },
-            32.0,
-            color::TEXT_DISABLED,
-        ))
+        None => container({
+            let mut inner = column![widget::icon(
+                if shape == Shape::Square {
+                    Icon::Headphones
+                } else {
+                    Icon::Book
+                },
+                32.0,
+                color::TEXT_DISABLED,
+            )]
+            .spacing(gap::S2)
+            .align_x(Alignment::Center);
+            if let Some(title) = title {
+                inner = inner.push(
+                    text(title)
+                        .size(font::SM)
+                        .color(color::TEXT_MUTED)
+                        .align_x(iced::alignment::Horizontal::Center),
+                );
+            }
+            container(inner).padding(gap::S3)
+        })
         .center_x(Length::Fixed(w))
         .center_y(Length::Fixed(h))
         .style(style::container_placeholder)
@@ -738,23 +899,56 @@ pub fn book_card<'a, M: Clone + 'a>(
     progress: f32,
     message: M,
 ) -> Element<'a, M> {
-    let mut body = column![cover(images, path.as_deref(), shape, CARD)].spacing(gap::S1);
+    book_card_full(images, path, shape, title, &[], sub, progress, message)
+}
+
+/// A book card with its file formats (web: small `EPUB` `PDF` tags) under
+/// the title. Without a cover the title is written on the tile.
+#[allow(clippy::too_many_arguments)]
+pub fn book_card_full<'a, M: Clone + 'a>(
+    images: &'a Images,
+    path: Option<String>,
+    shape: Shape,
+    title: &'a str,
+    formats: &'a [String],
+    sub: String,
+    progress: f32,
+    message: M,
+) -> Element<'a, M> {
+    let mut body = column![cover_titled(
+        images,
+        path.as_deref(),
+        shape,
+        CARD,
+        Some(title)
+    )]
+    .spacing(gap::S1);
     if progress > 0.0 {
         body = body.push(progress_bar(progress, CARD));
     }
-    body = body
-        .push(
-            text(title)
-                .size(font::SM)
-                .color(color::TEXT_PRIMARY)
-                .wrapping(text::Wrapping::None),
-        )
-        .push(
-            text(sub)
-                .size(font::XS)
-                .color(color::TEXT_MUTED)
-                .wrapping(text::Wrapping::None),
+    body = body.push(
+        text(title)
+            .size(font::SM)
+            .color(color::TEXT_PRIMARY)
+            .wrapping(text::Wrapping::None),
+    );
+    if !formats.is_empty() {
+        body = body.push(
+            Row::with_children(formats.iter().map(|f| {
+                container(text(f.to_uppercase()).size(10.0).color(color::TEXT_MUTED))
+                    .padding(Padding::from([0.0, 4.0]))
+                    .style(style::container_chip)
+                    .into()
+            }))
+            .spacing(gap::S1),
         );
+    }
+    body = body.push(
+        text(sub)
+            .size(font::XS)
+            .color(color::TEXT_MUTED)
+            .wrapping(text::Wrapping::None),
+    );
     button(body.width(Length::Fixed(CARD)).clip(true))
         .padding(4)
         .style(style::button_card)

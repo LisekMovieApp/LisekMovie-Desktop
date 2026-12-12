@@ -17,9 +17,7 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::scrollable::{RelativeOffset, Viewport};
-use iced::widget::{
-    Column, Space, button, column, container, image, operation, row, scrollable, text,
-};
+use iced::widget::{Column, Space, button, column, container, image, operation, row, text};
 use iced::{Alignment, ContentFit, Element, Length, Padding, Subscription, Task};
 
 use lisek_core::reader::{self as doc, Block, Document};
@@ -699,7 +697,7 @@ impl Reader {
         .spacing(gap::S8)
         .padding(Padding::from([gap::S8, gap::S6]).bottom(gap::S12))
         .align_x(Alignment::Center);
-        let reading = scrollable(container(column).center_x(Length::Fill))
+        let reading = widget::vertical_scroll(container(column).center_x(Length::Fill))
             .id(SCROLL)
             .on_scroll(Message::Scrolled)
             .height(Length::Fill)
@@ -737,7 +735,7 @@ impl Reader {
             container(
                 column![
                     widget::section_title(t("reader.toc")),
-                    scrollable(toc).height(Length::Fill)
+                    widget::vertical_scroll(toc).height(Length::Fill)
                 ]
                 .spacing(gap::S3)
             )

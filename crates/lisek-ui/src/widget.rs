@@ -1,6 +1,6 @@
 //! Reusable widgets built from tokens and styles.
 
-use iced::widget::{Button, Svg, Text, button, container, svg, text};
+use iced::widget::{Button, Svg, Text, button, container, scrollable, svg, text};
 use iced::{Color, Element, Length, Padding};
 
 use crate::Icon;
@@ -90,4 +90,21 @@ pub fn page<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Elemen
         .height(Length::Fill)
         .style(style::container_page)
         .into()
+}
+
+/// The web's 11 px scrollbar: a 5 px thumb with 3 px of air around it.
+pub fn thin_scrollbar() -> scrollable::Scrollbar {
+    scrollable::Scrollbar::new()
+        .width(5)
+        .scroller_width(5)
+        .margin(3)
+}
+
+/// A vertical page scroller with the thin gold scrollbar.
+pub fn vertical_scroll<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(thin_scrollbar()))
+        .style(style::scrollable)
 }

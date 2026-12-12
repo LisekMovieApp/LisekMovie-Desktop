@@ -186,6 +186,9 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "library.showing_range" => ("{from}–{to} z {total}", "{from}–{to} of {total}"),
         "library.sort_recent" => ("Najpierw najnowsze", "Newest first"),
+        "library.sort_label" => ("Sortuj według", "Sort by"),
+        "library.view_comfortable" => ("Widok komfortowy", "Comfortable view"),
+        "library.view_compact" => ("Widok kompaktowy", "Compact view"),
         "library.sort_title_asc" => ("Tytuł A-Z", "Title A-Z"),
         "library.sort_title_desc" => ("Tytuł Z-A", "Title Z-A"),
         "nav.home" => ("Strona główna", "Home"),
@@ -262,9 +265,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "settings.subtitle_languages" => {
             ("Preferowane języki napisów", "Preferred subtitle languages")
         }
-        "settings.languages_hint" => (
-            "Kody ISO 639 po przecinku, w kolejności, np. pol,eng.",
-            "ISO 639 codes separated by commas, in order, e.g. eng,pol.",
+        "settings.language_first" => ("Pierwszy wybór", "First choice"),
+        "settings.language_second" => ("Drugi wybór", "Second choice"),
+        "settings.language_none" => ("Brak", "None"),
+        "settings.subtitle" => (
+            "Twoje konto, odtwarzanie i aplikacja.",
+            "Your account, playback and the app.",
         ),
         "settings.subtitles" => ("Napisy", "Subtitles"),
         "settings.subs_auto" => ("Jak w pliku", "As in the file"),
@@ -441,6 +447,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "books.filter_unread" => ("Nieczytane", "Unread"),
         "books.filter_read" => ("Przeczytane", "Read"),
         "books.sort" => ("Sortuj", "Sort"),
+        "books.group" => ("Grupuj", "Group"),
+        "books.group_none" => ("Bez grupowania", "No grouping"),
+        "books.group_author" => ("Według autora", "By author"),
+        "books.group_series" => ("Według serii", "By series"),
+        "books.no_author" => ("Bez autora", "No author"),
+        "books.no_series" => ("Poza serią", "Not in a series"),
         "books.sort_title" => ("Tytuł", "Title"),
         "books.sort_author" => ("Autor", "Author"),
         "books.sort_series" => ("Seria", "Series"),

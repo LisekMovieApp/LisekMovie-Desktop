@@ -675,7 +675,7 @@ impl BookPlayer {
                     .on_press(Message::JumpTo(c.start_seconds))
                     .into()
                 }));
-            iced::widget::scrollable(rows)
+            widget::vertical_scroll(rows)
                 .height(Length::Fixed(220.0))
                 .into()
         };
@@ -717,7 +717,7 @@ impl BookPlayer {
                 .align_y(Alignment::Center)
                 .into()
             }));
-            iced::widget::scrollable(rows)
+            widget::vertical_scroll(rows)
                 .height(Length::Fixed(200.0))
                 .into()
         };

@@ -669,7 +669,7 @@ impl AudioPlayer {
         container(
             column![
                 widget::section_title(title),
-                iced::widget::scrollable(rows).height(Length::Fixed(220.0))
+                widget::vertical_scroll(rows).height(Length::Fixed(220.0))
             ]
             .spacing(gap::S2),
         )
@@ -712,7 +712,7 @@ impl AudioPlayer {
                 if timed {
                     shown.into()
                 } else {
-                    iced::widget::scrollable(shown)
+                    widget::vertical_scroll(shown)
                         .height(Length::Fixed(220.0))
                         .into()
                 }
