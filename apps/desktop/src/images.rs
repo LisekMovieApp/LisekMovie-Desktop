@@ -19,14 +19,18 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use iced::Task;
 use iced::widget::image::Handle;
-use lisek_core::{ApiClient, ImageResponse};
+use lisek_core::{ApiClient, ErrorKind, ImageResponse};
 
 /// How long a cached image is used without asking the server.
 pub const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// How long an image that failed for a passing reason is left alone before
+/// it may be asked for again.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Images in memory at most; older ones are dropped (they stay on disk).
 const MAX_IN_MEMORY: usize = 400;
@@ -181,11 +185,35 @@ async fn decode_off_thread(bytes: Vec<u8>, shape: Shape) -> Option<Picture> {
     rx.await.ok().flatten()
 }
 
+/// Why an image was not loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The server has no such picture, or its bytes are not a readable image:
+    /// asking again in this session is pointless.
+    Permanent,
+    /// Network problem, timeout or server error: worth another try later.
+    Temporary,
+}
+
+impl Failure {
+    fn from_kind(kind: ErrorKind) -> Self {
+        match kind {
+            ErrorKind::NotFound => Failure::Permanent,
+            _ => Failure::Temporary,
+        }
+    }
+
+    /// Whether an image that failed this way `ago` may be asked for again.
+    fn may_retry(self, ago: Duration) -> bool {
+        self == Failure::Temporary && ago >= RETRY_AFTER
+    }
+}
+
 /// Result of loading one image.
 #[derive(Debug, Clone)]
 pub struct Loaded {
     pub path: String,
-    pub picture: Option<Picture>,
+    pub picture: Result<Picture, Failure>,
 }
 
 /// In-memory handles and the disk folder of one server.
@@ -195,7 +223,7 @@ pub struct Images {
     handles: HashMap<String, Picture>,
     order: Vec<String>,
     pending: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, (Failure, Instant)>,
 }
 
 impl Images {
@@ -215,7 +243,7 @@ impl Images {
             handles: HashMap::new(),
             order: Vec::new(),
             pending: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
         }
     }
 
@@ -224,12 +252,21 @@ impl Images {
         self.handles.get(path)
     }
 
-    /// Whether loading `path` failed (no such picture on the server).
+    /// Whether loading `path` failed and it is not time to try again.
     pub fn failed(&self, path: &str) -> bool {
-        self.failed.contains(path)
+        self.failed.contains_key(path) && !self.retry_due(path)
     }
 
-    /// Starts loading the images that are not loaded or loading yet.
+    /// Whether `path` failed for a passing reason long enough ago to be
+    /// asked for again.
+    pub fn retry_due(&self, path: &str) -> bool {
+        self.failed
+            .get(path)
+            .is_some_and(|(failure, at)| failure.may_retry(at.elapsed()))
+    }
+
+    /// Starts loading the images that are not loaded or loading yet. Failed
+    /// ones are skipped until [`Self::retry_due`].
     pub fn request<'a, M: Send + 'static>(
         &mut self,
         client: &ApiClient,
@@ -241,10 +278,11 @@ impl Images {
             if path.is_empty()
                 || self.handles.contains_key(path)
                 || self.pending.contains(path)
-                || self.failed.contains(path)
+                || self.failed(path)
             {
                 continue;
             }
+            self.failed.remove(path);
             self.pending.insert(path.to_owned());
             let client = client.clone();
             let path = path.to_owned();
@@ -258,7 +296,7 @@ impl Images {
     pub fn finish(&mut self, loaded: Loaded) {
         self.pending.remove(&loaded.path);
         match loaded.picture {
-            Some(handle) => {
+            Ok(handle) => {
                 if self.handles.len() >= MAX_IN_MEMORY && !self.order.is_empty() {
                     let oldest = self.order.remove(0);
                     self.handles.remove(&oldest);
@@ -266,8 +304,8 @@ impl Images {
                 self.order.push(loaded.path.clone());
                 self.handles.insert(loaded.path, handle);
             }
-            None => {
-                self.failed.insert(loaded.path);
+            Err(failure) => {
+                self.failed.insert(loaded.path, (failure, Instant::now()));
             }
         }
     }
@@ -328,14 +366,16 @@ impl Meta {
 
 async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBuf>) -> Loaded {
     let picture = match fetch(&client, source(&path), file.as_deref()).await {
-        Some(bytes) => decode_off_thread(bytes, shape).await,
-        None => None,
+        Ok(bytes) => decode_off_thread(bytes, shape)
+            .await
+            .ok_or(Failure::Permanent),
+        Err(failure) => Err(failure),
     };
     Loaded { path, picture }
 }
 
 /// The image bytes: from the disk cache, revalidated, or downloaded.
-async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Option<Vec<u8>> {
+async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Result<Vec<u8>, Failure> {
     let cached = file.and_then(|f| {
         let age = std::fs::metadata(f)
             .and_then(|m| m.modified())
@@ -347,7 +387,7 @@ async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Option<Ve
         && age < FRESH_FOR
         && let Ok(bytes) = std::fs::read(f)
     {
-        return Some(bytes);
+        return Ok(bytes);
     }
     let meta = cached.map(|(f, _)| Meta::read(f)).unwrap_or_default();
     match client
@@ -369,17 +409,18 @@ async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Option<Ve
                     },
                 );
             }
-            Some(bytes)
+            Ok(bytes)
         }
         Ok(ImageResponse::NotModified) => {
-            let f = file?;
+            let f = file.ok_or(Failure::Temporary)?;
             touch(f);
-            std::fs::read(f).ok()
+            std::fs::read(f).map_err(|_| Failure::Temporary)
         }
         Err(error) => {
             tracing::debug!(?error, "image not loaded");
             // Offline: an old copy is better than nothing.
             file.and_then(|f| std::fs::read(f).ok())
+                .ok_or(Failure::from_kind(error.kind()))
         }
     }
 }
@@ -490,6 +531,28 @@ mod tests {
         let logo = decode(&png, Shape::Logo).unwrap();
         assert_eq!((logo.width, logo.height), (280, 280));
         assert!(decode(b"not an image", Shape::Poster).is_none());
+    }
+
+    #[test]
+    fn only_temporary_failures_are_retried() {
+        assert_eq!(Failure::from_kind(ErrorKind::NotFound), Failure::Permanent);
+        for kind in [ErrorKind::Connection, ErrorKind::ServerFailure] {
+            assert_eq!(Failure::from_kind(kind), Failure::Temporary);
+        }
+
+        let mut images = Images::new(None);
+        let mut fail = |path: &str, failure, ago| {
+            images.finish(Loaded {
+                path: path.into(),
+                picture: Err(failure),
+            });
+            images.failed.get_mut(path).unwrap().1 = Instant::now().checked_sub(ago).unwrap();
+            (images.failed(path), images.retry_due(path))
+        };
+        let soon = Duration::from_secs(1);
+        assert_eq!(fail("/a", Failure::Temporary, soon), (true, false));
+        assert_eq!(fail("/a", Failure::Temporary, RETRY_AFTER), (false, true));
+        assert_eq!(fail("/b", Failure::Permanent, RETRY_AFTER), (true, false));
     }
 
     #[test]

@@ -372,19 +372,25 @@ impl Browser {
         let client = self.client.clone();
         Task::perform(
             async move {
-                let feed = client.home().await?;
+                // Four independent requests: wait for the slowest, not the sum.
+                let (feed, listening, reading, watching) = iced::futures::join!(
+                    client.home(),
+                    client.audiobooks_continue(),
+                    client.ebooks_continue(),
+                    client.watch_list(),
+                );
+                let feed = feed?;
                 // Books rows: empty on servers without book libraries.
-                let continue_listening =
-                    client.audiobooks_continue().await.unwrap_or_else(|error| {
-                        tracing::debug!(?error, "continue-listening list not loaded");
-                        Vec::new()
-                    });
-                let continue_reading = client.ebooks_continue().await.unwrap_or_else(|error| {
+                let continue_listening = listening.unwrap_or_else(|error| {
+                    tracing::debug!(?error, "continue-listening list not loaded");
+                    Vec::new()
+                });
+                let continue_reading = reading.unwrap_or_else(|error| {
                     tracing::debug!(?error, "continue-reading list not loaded");
                     Vec::new()
                 });
                 // The web app builds "Continue watching" from the per-item list.
-                let continue_watching = match client.watch_list().await {
+                let continue_watching = match watching {
                     Ok(list) => list
                         .into_iter()
                         .filter(WatchState::in_progress)
@@ -438,16 +444,15 @@ impl Browser {
                 {
                     let id = id.clone();
                     async move {
+                        let (recent, recommended, popular) = iced::futures::join!(
+                            client.library_row(&id, LibraryRow::Recent),
+                            client.library_row(&id, LibraryRow::Recommended),
+                            client.library_row(&id, LibraryRow::Popular),
+                        );
                         Ok(LibraryRows {
-                            recent: client.library_row(&id, LibraryRow::Recent).await?,
-                            recommended: client
-                                .library_row(&id, LibraryRow::Recommended)
-                                .await
-                                .unwrap_or_default(),
-                            popular: client
-                                .library_row(&id, LibraryRow::Popular)
-                                .await
-                                .unwrap_or_default(),
+                            recent: recent?,
+                            recommended: recommended.unwrap_or_default(),
+                            popular: popular.unwrap_or_default(),
                         })
                     }
                 },
@@ -476,9 +481,11 @@ impl Browser {
                 {
                     let id = id.clone();
                     async move {
-                        let (details, people) =
-                            futures_join(client.item_details(&id), client.item_people(&id)).await;
-                        let flags = client.item_state(&id).await;
+                        let (details, people, flags) = iced::futures::join!(
+                            client.item_details(&id),
+                            client.item_people(&id),
+                            client.item_state(&id),
+                        );
                         if let Err(error) = &flags {
                             tracing::debug!(?error, "item flags not loaded");
                         }
@@ -2165,7 +2172,9 @@ impl Browser {
                     return placeholder.into();
                 }
                 // Not loaded yet: ask for it once the card is near the screen.
-                // Asking again for a loading or failed one is a no-op.
+                // Asking again for a loading or failed one is a no-op. The sensor
+                // fires once per key, so the key changes when a failed image may
+                // be tried again.
                 let shape = if width < height {
                     Shape::Poster
                 } else {
@@ -2173,7 +2182,7 @@ impl Browser {
                 };
                 let wanted = path.to_owned();
                 sensor(placeholder)
-                    .key(wanted.clone())
+                    .key((wanted.clone(), self.images.retry_due(path)))
                     .anticipate(LOAD_AHEAD)
                     .on_show(move |_| Message::ImageWanted(wanted.clone(), shape))
                     .into()
@@ -3912,15 +3921,6 @@ fn clip_text(value: &str, max_chars: usize) -> String {
     let cut: String = value.chars().take(max_chars).collect();
     let cut = cut.rsplit_once(' ').map(|(a, _)| a).unwrap_or(&cut);
     format!("{}…", cut.trim_end_matches([',', '.', ';', ':']))
-}
-
-/// Runs two futures at once (no extra dependency).
-async fn futures_join<A, B>(a: A, b: B) -> (A::Output, B::Output)
-where
-    A: std::future::Future,
-    B: std::future::Future,
-{
-    iced::futures::join!(a, b)
 }
 
 #[cfg(test)]

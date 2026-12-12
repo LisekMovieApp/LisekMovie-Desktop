@@ -108,6 +108,17 @@ The disk cache of all servers together is kept under 500 MB: when the browser op
 server, a background thread deletes the copies downloaded or revalidated longest ago until
 400 MB are left (`images.rs`, `trim_disk_cache`).
 
+### Failed images and parallel requests (2026-12-12)
+
+An image that failed because of the network, a timeout or a server error may be loaded
+again after `RETRY_AFTER` (30 s, `images.rs`): its card asks again the next time the page
+is redrawn after a message while the card is near the screen. There is no timer, so an idle
+page does not retry by itself. A `404` or an unreadable image stays failed until restart.
+
+The home page (4 requests), the library rows (3) and the item page extras (3) are now
+requested at the same time instead of one after another, so each waits for its slowest
+request, not for the sum. The gain was not measured; it grows with the latency to the server.
+
 ## Package size (Windows x86_64)
 
 | Item | Size |
