@@ -75,6 +75,26 @@ old CPU): memory and scroll smoothness of both renderers on the home page.
 - Measured 2026-12-07, debug build, tiny-skia, home page of the test server maximised on a
   1920x1080 screen with all rows loaded: 56 MB working set, 37 MB private.
 
+### Image decoding (2026-12-12)
+
+Measured in the cloud test machine (4 vCPU, Xvfb, llvmpipe, release build) against
+`tools/mock_server.py` extended to 3000 films, with full-size images (posters 1000x1500,
+backdrops 3840x2160). Home page after sign-in, 15 s, ~90 images (70 posters, 21 backdrops):
+
+| Build | Renderer | Disk cache | RSS | Peak |
+|---|---|---|---|---|
+| 0.3.1 (one thread per image) | software | full | 1234 MB | 1640 MB |
+| 0.3.1 | GPU | full | 1397 MB | 1777 MB |
+| 2 decoding threads | software | empty | 182 MB | 243 MB |
+| 2 decoding threads | software | full | 190 MB | 258 MB |
+| 2 decoding threads | GPU | full | 329 MB | 405 MB |
+
+The decoded pictures themselves take ~45 MB. The rest was buffers of ~90 full-size decodes
+running at once (a full disk cache made it worse: every file is ready at the same moment),
+which the allocator then kept. Images now go through a queue served by at most
+`DECODE_THREADS` (2) threads in `images.rs`, in request order, so the first rows still show
+first (visible cards were drawn within ~3 s of sign-in with a full cache).
+
 ## Package size (Windows x86_64)
 
 | Item | Size |

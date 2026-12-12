@@ -116,12 +116,59 @@ fn crop_box(w: u32, h: u32, aspect: f32) -> (u32, u32, u32, u32) {
     }
 }
 
-/// Decodes on a plain thread so the async executor is never blocked.
+/// Images decoded at the same time, at most.
+///
+/// A full-size poster or a 4K backdrop needs tens of MB while it is decoded
+/// and scaled. A home page asks for ~90 images at once; decoding them all in
+/// parallel took the app past 1.5 GB (docs/PERF.md, "Image decoding").
+const DECODE_THREADS: usize = 2;
+
+/// One image to decode and the channel its result goes back on.
+type DecodeJob = (
+    Vec<u8>,
+    Shape,
+    iced::futures::channel::oneshot::Sender<Option<Picture>>,
+);
+
+/// Queue of the decoding threads, started on first use.
+fn decode_queue() -> &'static std::sync::mpsc::Sender<DecodeJob> {
+    static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<DecodeJob>> =
+        std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<DecodeJob>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(DECODE_THREADS);
+        for n in 0..threads {
+            let rx = rx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("image-decode-{n}"))
+                .spawn(move || {
+                    loop {
+                        // The lock is held only while taking the next job.
+                        let job = rx.lock().map(|rx| rx.recv());
+                        let Ok(Ok((bytes, shape, done))) = job else {
+                            return;
+                        };
+                        let _ = done.send(decode(&bytes, shape));
+                    }
+                });
+            if let Err(error) = spawned {
+                tracing::warn!(%error, "cannot start an image decoding thread");
+            }
+        }
+        tx
+    })
+}
+
+/// Decodes on one of the decoding threads, so the async executor is never
+/// blocked and only [`DECODE_THREADS`] images are decoded at a time.
 async fn decode_off_thread(bytes: Vec<u8>, shape: Shape) -> Option<Picture> {
     let (tx, rx) = iced::futures::channel::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(decode(&bytes, shape));
-    });
+    if decode_queue().send((bytes, shape, tx)).is_err() {
+        return None;
+    }
     rx.await.ok().flatten()
 }
 
