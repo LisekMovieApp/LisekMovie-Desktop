@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use iced::widget::{
-    Column, Row, Space, button, column, container, image, operation, row, scrollable, sensor,
-    stack, text, text_input, tooltip,
+    Column, Row, Space, Stack, button, column, container, image, mouse_area, operation, pick_list,
+    row, scrollable, sensor, stack, text, text_input, tooltip,
 };
-use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
+use iced::{Alignment, ContentFit, Element, Length, Padding, Subscription, Task};
 
 use lisek_core::{
     ApiClient, ApiError, Chapter, Collection, Credit, Episode, ErrorKind, FlagsUpdate, HomeFeed,
@@ -23,7 +23,7 @@ use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, brand, style, widget};
 
 use crate::i18n::{Lang, tr};
-use crate::images::{BACKDROP_ASPECT, Images, Loaded, Shape};
+use crate::images::{Images, Loaded, Shape, wide_key};
 
 /// Id of the page's vertical scrollable (reset to the top on navigation).
 pub const PAGE_SCROLL: &str = "browse-page";
@@ -33,6 +33,31 @@ const POSTER_H: f32 = 240.0;
 const WIDE_W: f32 = 280.0;
 const WIDE_H: f32 = 158.0;
 const LIBRARY_PAGE_SIZE: u32 = 60;
+/// 16:9 card of the home and library rows (web `MediaCard`, `md:w-[288px]`).
+const CARD_W: f32 = 288.0;
+const CARD_H: f32 = 162.0;
+/// Poster of the Top 10 row (web `Top10Row`, `sm:w-[168px]`).
+const TOP_W: f32 = 168.0;
+const TOP_H: f32 = 252.0;
+/// Outlined rank numeral beside a Top 10 poster.
+const TOP_NUMERAL: f32 = 136.0;
+/// Person card of the cast row (web `PersonCard`, `md:w-[140px]`).
+const PERSON_W: f32 = 140.0;
+const PERSON_H: f32 = 210.0;
+/// Height of the top bar. It lies over the page, so pages without a hero
+/// start this far down.
+pub const NAV_H: f32 = 72.0;
+/// Items the home hero rotates through, and how often (web `HeroBanner`).
+const HERO_ITEMS: usize = 5;
+const HERO_ROTATE: Duration = Duration::from_secs(9);
+/// How far the home rows reach up into the hero's bottom fade (web `-mt-32`).
+const HERO_OVERLAP: f32 = 128.0;
+/// Detail page: backdrop band, poster and how far the poster reaches up
+/// into the band (web `md:h-[360px]`, `lg:w-[300px]`, `md:-mt-48`).
+const BAND_H: f32 = 360.0;
+const DETAIL_POSTER_W: f32 = 300.0;
+const DETAIL_POSTER_H: f32 = 450.0;
+const DETAIL_OVERLAP: f32 = 192.0;
 
 /// Card pictures start loading when the card is this close to the visible
 /// part of the page or of its row (about one screen ahead). Cards further
@@ -94,6 +119,24 @@ struct ItemState {
     season: Option<(i32, Load<SeasonPage>)>,
     /// Watched/favourite; `None` until loaded (buttons hidden).
     flags: Option<ItemFlags>,
+    /// Audio track picked before playing (ffprobe index); `None`: default.
+    audio_pick: Option<i32>,
+    /// Subtitle picked before playing (track id, empty for none); `None`:
+    /// the player's own choice.
+    subtitle_pick: Option<String>,
+}
+
+/// An entry of a track picker on the detail page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    id: String,
+    label: String,
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +222,19 @@ pub enum Message {
     // Search.
     SearchInput(String),
     SearchFire(u64),
+    // Top bar and hero.
+    /// The page scrolled to this offset (the bar turns solid past 24 px).
+    Scrolled(f32),
+    ToggleMenu,
+    CloseMenu,
+    /// An account menu entry: closes the menu, then sends the message.
+    MenuPick(Box<Message>),
+    HeroShow(usize),
+    HeroTick,
+    HeroPause,
+    // Detail page track pickers.
+    PickAudio(Choice),
+    PickSubtitle(Choice),
 }
 
 /// Everything a detail page loads besides the item itself. Each part is
@@ -205,8 +261,16 @@ pub struct Browser {
     images: Images,
     page: Page,
     history: Vec<Page>,
-    /// Window width in logical pixels (sizes the hero).
+    /// Window size in logical pixels (sizes the hero).
     pub width: f32,
+    pub height: f32,
+    /// The page is scrolled: the top bar is solid instead of a fade.
+    scrolled: bool,
+    /// The account menu is open.
+    menu_open: bool,
+    /// Hero slide shown, and whether the user paused the rotation.
+    hero_index: usize,
+    hero_paused: bool,
     /// Items with a download: `true` when complete (set by the app).
     pub downloaded: HashMap<String, bool>,
 }
@@ -259,6 +323,11 @@ impl Browser {
             page: Page::Home(Load::Loading),
             history: Vec::new(),
             width: 1280.0,
+            height: 800.0,
+            scrolled: false,
+            menu_open: false,
+            hero_index: 0,
+            hero_paused: false,
             downloaded: HashMap::new(),
         };
         let libraries = {
@@ -473,6 +542,8 @@ impl Browser {
             self.history.remove(0);
         }
         self.notice = None;
+        self.menu_open = false;
+        self.scrolled = false;
         to_top()
     }
 
@@ -487,6 +558,8 @@ impl Browser {
             seasons: Vec::new(),
             season: None,
             flags: None,
+            audio_pick: None,
+            subtitle_pick: None,
         }));
         Task::batch([self.go(page), task])
     }
@@ -639,6 +712,39 @@ impl Browser {
 
     /// Handles a message. `SwitchServer`, `Logout` and `SessionLost` are
     /// handled by the app before they reach this.
+    /// The hero's rotation timer, while the home page shows several slides.
+    pub fn subscription(&self) -> Subscription<Message> {
+        let rotating = match &self.page {
+            Page::Home(Load::Ready(data)) => hero_items(&data.feed).len() > 1,
+            _ => false,
+        };
+        if rotating && !self.hero_paused && !self.menu_open {
+            iced::time::every(HERO_ROTATE).map(|_| Message::HeroTick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Loads the pictures of the hero slide shown and of the next one.
+    fn hero_images(&mut self) -> Task<Message> {
+        let paths = match &self.page {
+            Page::Home(Load::Ready(data)) => {
+                let items = hero_items(&data.feed);
+                let mut paths = Vec::new();
+                if !items.is_empty() {
+                    for offset in 0..2 {
+                        let item = items[(self.hero_index + offset) % items.len()];
+                        paths.push((item.backdrop_url.clone(), Shape::Backdrop));
+                        paths.push((item.logo_url.clone(), Shape::Logo));
+                    }
+                }
+                paths
+            }
+            _ => Vec::new(),
+        };
+        self.images(paths)
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::SwitchServer
@@ -841,6 +947,52 @@ impl Browser {
                 });
                 Task::batch([self.go(page), operation::focus(SEARCH_INPUT)])
             }
+            Message::Scrolled(y) => {
+                self.scrolled = y > 24.0;
+                Task::none()
+            }
+            Message::ToggleMenu => {
+                self.menu_open = !self.menu_open;
+                Task::none()
+            }
+            Message::CloseMenu => {
+                self.menu_open = false;
+                Task::none()
+            }
+            Message::MenuPick(inner) => {
+                self.menu_open = false;
+                Task::done(*inner)
+            }
+            Message::HeroShow(index) => {
+                self.hero_index = index;
+                self.hero_images()
+            }
+            Message::HeroTick => {
+                let count = match &self.page {
+                    Page::Home(Load::Ready(data)) => hero_items(&data.feed).len(),
+                    _ => 0,
+                };
+                if count > 1 && !self.hero_paused {
+                    self.hero_index = (self.hero_index + 1) % count;
+                }
+                self.hero_images()
+            }
+            Message::HeroPause => {
+                self.hero_paused = !self.hero_paused;
+                Task::none()
+            }
+            Message::PickAudio(choice) => {
+                if let Page::Item(state) = &mut self.page {
+                    state.audio_pick = choice.id.parse().ok();
+                }
+                Task::none()
+            }
+            Message::PickSubtitle(choice) => {
+                if let Page::Item(state) = &mut self.page {
+                    state.subtitle_pick = Some(choice.id);
+                }
+                Task::none()
+            }
             Message::Retry => self.reload(),
             Message::LibrariesLoaded(result) => match *result {
                 Ok(libraries) => {
@@ -856,9 +1008,10 @@ impl Browser {
                 match *result {
                     Ok(data) => {
                         let mut paths: Vec<(String, Shape)> = Vec::new();
-                        if let Some(hero) = &data.feed.hero {
-                            paths.push((hero.backdrop_url.clone(), Shape::Backdrop));
-                            paths.push((hero.logo_url.clone(), Shape::Logo));
+                        self.hero_index = 0;
+                        for item in hero_items(&data.feed).into_iter().take(2) {
+                            paths.push((item.backdrop_url.clone(), Shape::Backdrop));
+                            paths.push((item.logo_url.clone(), Shape::Logo));
                         }
                         // Row posters and "Continue watching" stills load as
                         // their cards come near the screen (`picture`).
@@ -942,6 +1095,7 @@ impl Browser {
                         let paths = vec![
                             (item.backdrop_url.clone(), Shape::Backdrop),
                             (item.logo_url.clone(), Shape::Logo),
+                            (item.poster_url.clone(), Shape::Poster),
                         ];
                         if let Page::Item(state) = &mut self.page {
                             state.item = Load::Ready(item);
@@ -1186,23 +1340,19 @@ impl Browser {
     pub fn nav(&self) -> Element<'_, Message> {
         let logo = button(
             iced::widget::svg(brand::logo_full())
-                .height(Length::Fixed(lisek_ui::theme::tokens::size::NAV_LOGO))
+                .height(Length::Fixed(lisek_ui::theme::tokens::size::NAV_LOGO_WIDE))
                 .width(Length::Shrink),
         )
         .padding(0)
         .style(style::button_nav(false))
         .on_press(Message::Home);
 
+        // Same order as the web bar: home, the libraries, then My list.
         let mut tabs = Row::new().spacing(gap::S1).align_y(Alignment::Center);
         tabs = tabs.push(nav_link(
             self.t("nav.home"),
             matches!(self.page, Page::Home(_)),
             Message::Home,
-        ));
-        tabs = tabs.push(nav_link(
-            self.t("nav.my_list"),
-            matches!(self.page, Page::MyList(_)),
-            Message::OpenMyList,
         ));
         for library in self.libraries.iter().filter(|l| {
             l.is_video() || matches!(l.library_type.as_str(), "music" | "audiobooks" | "ebooks")
@@ -1219,52 +1369,136 @@ impl Browser {
                 Message::OpenLibrary(library.id.clone()),
             ));
         }
+        tabs = tabs.push(nav_link(
+            self.t("nav.my_list"),
+            matches!(self.page, Page::MyList(_)),
+            Message::OpenMyList,
+        ));
         let tabs = scrollable(tabs)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(0).scroller_width(0),
             ))
             .width(Length::Fill);
 
+        let picture: Element<'_, Message> = match &self.me {
+            Some(me) => tooltip(
+                button(avatar(&self.images, me, 36.0))
+                    .padding(0)
+                    .style(style::button_nav(false))
+                    .on_press(Message::ToggleMenu),
+                tip(self.t("nav.account_menu")),
+                tooltip::Position::Bottom,
+            )
+            .into(),
+            None => widget::icon_button(Icon::User)
+                .on_press(Message::ToggleMenu)
+                .into(),
+        };
+        let bar = row![
+            logo,
+            tabs,
+            tooltip(
+                widget::icon_button(Icon::Search).on_press(Message::OpenSearch),
+                tip(self.t("search.title")),
+                tooltip::Position::Bottom,
+            ),
+            picture,
+        ]
+        .spacing(gap::S4)
+        .align_y(Alignment::Center)
+        .padding(Padding::from([0.0, gap::S8]));
+        container(bar)
+            .height(Length::Fixed(NAV_H))
+            .center_y(Length::Fixed(NAV_H))
+            .width(Length::Fill)
+            .style(style::container_navbar(self.scrolled || !self.under_nav()))
+            .into()
+    }
+
+    /// The account menu over the page, while it is open: who is signed in,
+    /// settings, downloads, server switch and sign out (web `UserMenu`).
+    pub fn overlay(&self) -> Option<Element<'_, Message>> {
+        if !self.menu_open {
+            return None;
+        }
         let who = self
             .me
             .as_ref()
             .map(|me| me.user.username.clone())
             .unwrap_or_default();
-        let account = column![
-            text(who).size(font::SM).color(color::TEXT_BODY),
+        let head = column![
+            row![
+                text(self.t("profile.menu.signed_in_as"))
+                    .size(font::SM)
+                    .color(color::TEXT_BODY),
+                text(who)
+                    .size(font::SM)
+                    .font(widget::semibold())
+                    .color(color::TEXT_STRONG),
+            ]
+            .spacing(gap::S1),
             text(self.server_name.as_str())
                 .size(font::XS)
-                .color(color::TEXT_SUBTLE),
+                .color(color::TEXT_MUTED),
         ]
-        .align_x(Alignment::End);
-
-        let picture: Element<'_, Message> = match &self.me {
-            Some(me) => button(avatar(&self.images, me, 32.0))
-                .padding(0)
-                .style(style::button_nav(false))
-                .on_press(Message::About)
-                .into(),
-            None => Space::new().width(Length::Shrink).into(),
+        .spacing(2);
+        let entry = |glyph: Icon, label: &str, message: Message| -> Element<'_, Message> {
+            button(
+                row![
+                    widget::icon(glyph, 18.0, color::TEXT_MUTED),
+                    text(label.to_owned()).size(font::SM),
+                ]
+                .spacing(gap::S3)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([gap::S2, gap::S3]))
+            .style(style::button_menu_item)
+            .on_press(Message::MenuPick(Box::new(message)))
+            .into()
         };
-        row![
-            logo,
-            tabs,
-            widget::icon_button(Icon::Search).on_press(Message::OpenSearch),
-            tooltip(
-                widget::icon_button(Icon::Download).on_press(Message::OpenDownloads),
-                tip(self.t("downloads.title")),
-                tooltip::Position::Bottom,
+        let entries = column![
+            entry(Icon::Settings, self.t("nav.settings"), Message::About),
+            entry(
+                Icon::Download,
+                self.t("downloads.title"),
+                Message::OpenDownloads
             ),
-            account,
-            picture,
-            widget::icon_button(Icon::Settings).on_press(Message::About),
-            widget::icon_button(Icon::Tv).on_press(Message::SwitchServer),
-            widget::icon_button(Icon::Logout).on_press(Message::Logout),
+            entry(Icon::Tv, self.t("nav.switch_server"), Message::SwitchServer),
+            entry(Icon::Logout, self.t("auth.sign_out"), Message::Logout),
         ]
-        .spacing(gap::S3)
-        .align_y(Alignment::Center)
-        .padding(Padding::from([gap::S2, gap::S8]))
-        .into()
+        .spacing(2)
+        .padding(gap::S2);
+        let menu = container(
+            column![
+                container(head).padding(Padding::from([gap::S3, gap::S4])),
+                container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+                    .style(style::container_tab_line_dim),
+                entries,
+            ]
+            .width(Length::Fixed(288.0)),
+        )
+        .style(style::container_menu);
+        Some(
+            stack![
+                mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                    .on_press(Message::CloseMenu),
+                container(menu)
+                    .padding(Padding::ZERO.top(NAV_H - gap::S2).right(gap::S8))
+                    .align_right(Length::Fill),
+            ]
+            .into(),
+        )
+    }
+
+    /// Whether the page starts with a full-width picture that runs under the
+    /// top bar (home hero, detail backdrop).
+    fn under_nav(&self) -> bool {
+        match &self.page {
+            Page::Home(Load::Ready(data)) => !hero_items(&data.feed).is_empty(),
+            Page::Item(state) => matches!(state.item, Load::Ready(_)),
+            _ => false,
+        }
     }
 
     /// The current page.
@@ -1283,6 +1517,9 @@ impl Browser {
             Page::Books(page) => self.page_padded(page.view(&self.images).map(Message::Books)),
         };
         let mut page = column![];
+        if !self.under_nav() {
+            page = page.push(Space::new().height(Length::Fixed(NAV_H)));
+        }
         if let Some(notice) = &self.notice {
             page = page.push(
                 container(error_box(notice.clone())).padding(Padding::from([gap::S2, gap::S8])),
@@ -1291,6 +1528,7 @@ impl Browser {
         page = page.push(body);
         scrollable(page.padding(Padding::ZERO.bottom(gap::S12)))
             .id(PAGE_SCROLL)
+            .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
             .height(Length::Fill)
             .into()
     }
@@ -1376,12 +1614,9 @@ impl Browser {
             .center_x(Length::Fill)
             .into();
         }
-        let mut page = Column::new().spacing(gap::S8);
-        if let Some(hero) = &feed.hero {
-            page = page.push(self.hero(hero));
-        }
+        let mut rows = Column::new().spacing(gap::S8);
         if !data.continue_watching.is_empty() {
-            page = page.push(
+            rows = rows.push(
                 self.section(
                     self.t("home.row_continue"),
                     carousel(
@@ -1393,7 +1628,7 @@ impl Browser {
             );
         }
         if !data.continue_listening.is_empty() {
-            page = page.push(self.section(
+            rows = rows.push(self.section(
                 self.t("home.row_continue_listening"),
                 carousel(data.continue_listening.iter().map(|b| {
                     crate::books::book_card(
@@ -1409,7 +1644,7 @@ impl Browser {
             ));
         }
         if !data.continue_reading.is_empty() {
-            page = page.push(self.section(
+            rows = rows.push(self.section(
                 self.t("home.row_continue_reading"),
                 carousel(data.continue_reading.iter().map(|b| {
                     crate::books::book_card(
@@ -1424,84 +1659,234 @@ impl Browser {
                 })),
             ));
         }
+        // Same order as the web home page.
+        if !feed.recently_added.is_empty() {
+            rows = rows.push(self.wide_row(
+                self.t("home.row_recently_added").to_owned(),
+                &feed.recently_added,
+            ));
+        }
+        if !feed.top10.is_empty() {
+            rows = rows.push(self.top10_row(&feed.top10));
+        }
         for (key, items) in [
-            ("home.row_top10", &feed.top10),
-            ("home.row_recently_added", &feed.recently_added),
             ("home.row_recommended", &feed.recommended),
             ("home.row_popular", &feed.popular),
         ] {
             if !items.is_empty() {
-                page = page.push(self.poster_row(self.t(key).to_owned(), items));
+                rows = rows.push(self.wide_row(self.t(key).to_owned(), items));
             }
         }
-        page.into()
-    }
-
-    fn hero<'a>(&'a self, item: &'a MediaItem) -> Element<'a, Message> {
-        let backdrop = self.backdrop(&item.backdrop_url);
-        let title: Element<'a, Message> = match self.images.get(&item.logo_url) {
-            Some(picture) => image(picture.handle.clone())
-                .content_fit(ContentFit::Contain)
-                .width(Length::Fixed(360.0))
-                .height(Length::Fixed(120.0))
-                .into(),
-            None => text(item.title.as_str())
-                .size(font::XL4)
-                .font(widget::semibold())
-                .into(),
-        };
-        let mut info = column![title, self.meta_line(item)].spacing(gap::S3);
-        if let Some(overview) = item.overview.as_deref().filter(|o| !o.is_empty()) {
-            info = info.push(
-                container(
-                    text(clip_text(overview, 260))
-                        .size(font::BASE)
-                        .color(color::TEXT_SECONDARY),
-                )
-                .max_width(560),
-            );
+        let slides = hero_items(feed);
+        if slides.is_empty() {
+            return rows.into();
         }
-        info = info.push(
-            row![
-                widget::primary_button(self.t("home.more_info")).on_press(self.open_message(item)),
-            ]
-            .spacing(gap::S2),
-        );
-        let overlay = container(
-            container(info)
-                .padding(Padding::from([gap::S8, gap::S8]))
-                .align_bottom(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(self.hero_height()))
-        .style(style::container_hero_scrim);
-        stack![backdrop, overlay]
-            .clip(true)
-            .height(Length::Fixed(self.hero_height()))
+        // The rows reach up into the hero's bottom fade, as on the web.
+        Stack::new()
+            .push(
+                column![
+                    Space::new().height(Length::Fixed(self.hero_height() - HERO_OVERLAP)),
+                    rows
+                ]
+                .width(Length::Fill),
+            )
+            .push_under(self.hero(&slides))
             .into()
     }
 
-    /// Height of a hero or detail header: the backdrop's own aspect ratio
-    /// at the window's width, so it is never cropped or stretched on screen.
+    fn hero<'a>(&'a self, slides: &[&'a MediaItem]) -> Element<'a, Message> {
+        let index = self.hero_index.min(slides.len() - 1);
+        let item = slides[index];
+        let height = self.hero_height();
+        let title: Element<'a, Message> = match self.images.get(&item.logo_url) {
+            Some(picture) => {
+                let (w, h) = fit_box(picture.width, picture.height, 520.0, 144.0);
+                image(picture.handle.clone())
+                    .content_fit(ContentFit::Fill)
+                    .width(Length::Fixed(w))
+                    .height(Length::Fixed(h))
+                    .into()
+            }
+            None => text(item.title.as_str())
+                .size(font::XL6)
+                .font(bold())
+                .line_height(1.05)
+                .color(color::TEXT_STRONG)
+                .into(),
+        };
+        let kind = self.t(if item.is_series() {
+            "home.type_series"
+        } else {
+            "home.type_movie"
+        });
+        let subtitle = match item.year.filter(|_| !item.is_series()) {
+            Some(year) => format!("{year} · {kind}"),
+            None => kind.to_owned(),
+        };
+        let mut info = column![
+            container(title)
+                .height(Length::Fixed(144.0))
+                .align_bottom(Length::Fixed(144.0)),
+            text(subtitle).size(font::BASE).color(color::TEXT_SECONDARY),
+        ]
+        .spacing(gap::S4);
+        if let Some(overview) = item.overview.as_deref().filter(|o| !o.is_empty()) {
+            info = info.push(
+                container(
+                    text(clip_text(overview, 230))
+                        .size(17.0)
+                        .line_height(1.6)
+                        .color(color::TEXT_PRIMARY),
+                )
+                .max_width(576),
+            );
+        }
+        let play_message = if item.is_series() || item.is_collection() {
+            self.open_message(item)
+        } else {
+            Message::Play(crate::watch::PlayRequest {
+                item_id: item.id.clone(),
+                title: item.title.clone(),
+                ..Default::default()
+            })
+        };
+        info = info.push(
+            row![
+                hero_button(
+                    Icon::Play,
+                    self.t("home.play"),
+                    style::button_primary,
+                    color::TEXT_ON_GOLD
+                )
+                .on_press(play_message),
+                hero_button(
+                    Icon::Info,
+                    self.t("home.more_info"),
+                    style::button_glass,
+                    color::TEXT_STRONG
+                )
+                .on_press(self.open_message(item)),
+            ]
+            .spacing(gap::S3),
+        );
+        let lift = (height * 0.30).round();
+        let mut layers = Stack::new()
+            .push(self.cover_backdrop(&item.backdrop_url, height, 1.0))
+            .push(
+                container(
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fixed(144.0)),
+                )
+                .style(style::container_top_scrim),
+            )
+            .push(
+                row![
+                    container(Space::new().width(Length::Fill).height(Length::Fill))
+                        .width(Length::FillPortion(2))
+                        .style(style::container_left_scrim),
+                    Space::new().width(Length::FillPortion(1)),
+                ]
+                .height(Length::Fill),
+            )
+            .push(
+                container(
+                    container(Space::new().width(Length::Fill).height(Length::Fill))
+                        .style(style::container_bottom_scrim),
+                )
+                .height(Length::Fill)
+                .padding(Padding::ZERO.top((height / 2.0).round())),
+            )
+            .push(
+                container(container(info).max_width(672))
+                    .padding(Padding::ZERO.left(gap::S12).bottom(lift))
+                    .height(Length::Fill)
+                    .align_bottom(Length::Fill),
+            );
+        if slides.len() > 1 {
+            let mut dots = Row::new()
+                .spacing(gap::S2)
+                .align_y(Alignment::Center)
+                .push(tooltip(
+                    button(
+                        container(widget::icon(
+                            if self.hero_paused {
+                                Icon::Play
+                            } else {
+                                Icon::Pause
+                            },
+                            14.0,
+                            color::TEXT_STRONG,
+                        ))
+                        .center(Length::Fixed(32.0)),
+                    )
+                    .padding(0)
+                    .style(style::button_round(false, false))
+                    .on_press(Message::HeroPause),
+                    tip(self.t(if self.hero_paused {
+                        "home.hero_resume"
+                    } else {
+                        "home.hero_pause"
+                    })),
+                    tooltip::Position::Top,
+                ));
+            for (i, _) in slides.iter().enumerate() {
+                let current = i == index;
+                dots = dots.push(
+                    button(Space::new())
+                        .width(Length::Fixed(if current { 32.0 } else { 12.0 }))
+                        .height(Length::Fixed(6.0))
+                        .padding(0)
+                        .style(style::button_dot(current))
+                        .on_press(Message::HeroShow(i)),
+                );
+            }
+            layers = layers.push(
+                container(dots)
+                    .padding(Padding::ZERO.right(gap::S12).bottom(lift + gap::S3))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_right(Length::Fill)
+                    .align_bottom(Length::Fill),
+            );
+        }
+        container(layers)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .clip(true)
+            .into()
+    }
+
+    /// A backdrop filling `height` and the page width, cropped, at the
+    /// given opacity; a dark surface until it loads.
+    fn cover_backdrop<'a>(&'a self, path: &str, height: f32, opacity: f32) -> Element<'a, Message> {
+        match self.images.get(path) {
+            Some(picture) => container(
+                image(picture.handle.clone())
+                    .content_fit(ContentFit::Cover)
+                    .opacity(opacity)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(height)),
+            )
+            .clip(true)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .into(),
+            None => container(
+                Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(height)),
+            )
+            .style(style::container_placeholder)
+            .into(),
+        }
+    }
+
+    /// Home hero height: 78 % of the window, 460 to 900 px (web `HeroBanner`).
     fn hero_height(&self) -> f32 {
         // Whole pixels: a fractional edge leaves a thin bright seam
         // between the backdrop and the page below it.
-        (self.width / BACKDROP_ASPECT).max(160.0).round()
-    }
-
-    /// Full-width backdrop of a hero or detail header.
-    fn backdrop<'a>(&'a self, path: &str) -> Element<'a, Message> {
-        match self.images.get(path) {
-            Some(picture) => image(picture.handle.clone())
-                .content_fit(ContentFit::Fill)
-                .width(Length::Fill)
-                .height(Length::Fixed(self.hero_height()))
-                .into(),
-            None => Space::new()
-                .width(Length::Fill)
-                .height(Length::Fixed(self.hero_height()))
-                .into(),
-        }
+        (self.height * 0.78).clamp(460.0, 900.0).round()
     }
 
     fn section<'a>(
@@ -1522,6 +1907,174 @@ impl Browser {
             title,
             carousel(items.iter().map(|item| self.poster_card(item))),
         )
+    }
+
+    /// A row of 16:9 cards (web `MediaRow`).
+    fn wide_row<'a>(&'a self, title: String, items: &'a [MediaItem]) -> Element<'a, Message> {
+        self.section(
+            title,
+            carousel(items.iter().map(|item| self.wide_card(item))),
+        )
+    }
+
+    /// Top 10: posters with large outlined gold numerals behind their left
+    /// edge (web `Top10Row`).
+    fn top10_row<'a>(&'a self, items: &'a [MediaItem]) -> Element<'a, Message> {
+        self.section(
+            self.t("home.row_top10"),
+            carousel(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| self.top10_card(i + 1, item)),
+            ),
+        )
+    }
+
+    fn top10_card<'a>(&'a self, rank: usize, item: &'a MediaItem) -> Element<'a, Message> {
+        let mut poster =
+            Stack::new().push(self.picture(&item.poster_url, TOP_W, TOP_H, ContentFit::Cover));
+        if let Some(badge) = item.badge.as_deref().and_then(|b| self.badge_text(b)) {
+            poster = poster.push(card_badge(badge));
+        }
+        let poster = button(poster)
+            .padding(3)
+            .style(style::button_card)
+            .on_press(self.open_message(item));
+        // The numeral runs under the poster's left edge (web `-mr-7`).
+        let numeral_w = if rank >= 10 { 150.0 } else { 86.0 };
+        Stack::new()
+            .push(row![
+                Space::new().width(Length::Fixed(numeral_w - 28.0)),
+                poster
+            ])
+            .push_under(
+                container(outlined_numeral(rank))
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center),
+            )
+            .into()
+    }
+
+    /// 16:9 card: the backdrop with the title over its bottom fade, a badge
+    /// top left (web `MediaCard`).
+    fn wide_card<'a>(&'a self, item: &'a MediaItem) -> Element<'a, Message> {
+        let mut caption = None;
+        if item.is_collection() {
+            caption = None;
+        } else if let (Some(s), Some(e)) = (item.season, item.episode) {
+            caption = Some(
+                self.t("home.episode_short")
+                    .replace("{season}", &s.to_string())
+                    .replace("{episode}", &e.to_string()),
+            );
+        }
+        let badge = if item.is_collection() {
+            Some(CardBadge::Collection(self.t("collections.badge").replace(
+                "{count}",
+                &item.item_count.unwrap_or(0).to_string(),
+            )))
+        } else {
+            item.badge
+                .as_deref()
+                .and_then(|b| self.badge_text(b))
+                .map(CardBadge::Gold)
+        };
+        let picture = if item.backdrop_url.is_empty() {
+            wide_key(&item.poster_url)
+        } else {
+            wide_key(&item.backdrop_url)
+        };
+        self.wide_tile(
+            &picture,
+            &item.title,
+            caption,
+            badge,
+            None,
+            self.open_message(item),
+        )
+    }
+
+    /// The 16:9 tile of [`Self::wide_card`] and the continue-watching card.
+    fn wide_tile<'a>(
+        &'a self,
+        picture: &str,
+        title: &str,
+        caption: Option<String>,
+        badge: Option<CardBadge>,
+        progress: Option<f32>,
+        message: Message,
+    ) -> Element<'a, Message> {
+        let mut lines = column![
+            text(title.to_owned())
+                .size(font::SM)
+                .color(color::TEXT_PRIMARY)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(2)
+        .width(Length::Fixed(CARD_W - 2.0 * gap::S2))
+        .clip(true);
+        if let Some(caption) = caption {
+            lines = lines.push(
+                text(caption)
+                    .size(font::XS)
+                    .color(color::TEXT_BODY)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+        let bottom = gap::S2 + if progress.is_some() { 4.0 } else { 0.0 };
+        let mut layers = Stack::new()
+            .push(self.picture(picture, CARD_W, CARD_H, ContentFit::Cover))
+            .push(
+                container(
+                    container(lines)
+                        .padding(Padding {
+                            top: gap::S6,
+                            right: gap::S2,
+                            bottom,
+                            left: gap::S2,
+                        })
+                        .width(Length::Fill)
+                        .style(style::container_card_scrim),
+                )
+                .width(Length::Fixed(CARD_W))
+                .height(Length::Fixed(CARD_H))
+                .align_bottom(Length::Fixed(CARD_H)),
+            );
+        match badge {
+            Some(CardBadge::Gold(label)) => layers = layers.push(card_badge(label)),
+            Some(CardBadge::Collection(label)) => {
+                layers = layers.push(
+                    container(
+                        container(
+                            row![
+                                widget::icon(Icon::Stack, 13.0, color::GOLD),
+                                text(label).size(font::XS).font(widget::semibold()),
+                            ]
+                            .spacing(gap::S1)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(Padding::from([2.0, gap::S1_5]))
+                        .style(style::container_badge_outline),
+                    )
+                    .padding(Padding::from([gap::S2, gap::S1_5])),
+                );
+            }
+            None => {}
+        }
+        if let Some(progress) = progress {
+            layers = layers.push(
+                container(progress_bar(progress, CARD_W))
+                    .width(Length::Fixed(CARD_W))
+                    .height(Length::Fixed(CARD_H))
+                    .align_bottom(Length::Fixed(CARD_H)),
+            );
+        }
+        button(layers)
+            .padding(3)
+            .style(style::button_card)
+            .on_press(message)
+            .into()
     }
 
     /// Message for clicking a card.
@@ -1613,15 +2166,6 @@ impl Browser {
     }
 
     fn continue_card<'a>(&'a self, entry: &'a WatchState) -> Element<'a, Message> {
-        let picture = self.picture(&continue_image(entry), WIDE_W, WIDE_H, ContentFit::Cover);
-        let mut lines = column![
-            text(entry.title.as_str())
-                .size(font::SM)
-                .wrapping(text::Wrapping::None),
-        ]
-        .width(Length::Fixed(WIDE_W))
-        .clip(true)
-        .spacing(2);
         let mut sub = Vec::new();
         if let (Some(s), Some(e)) = (entry.season, entry.episode) {
             sub.push(
@@ -1637,23 +2181,15 @@ impl Browser {
                     .replace("{minutes}", &left.to_string()),
             );
         }
-        if !sub.is_empty() {
-            lines = lines.push(
-                text(sub.join(" · "))
-                    .size(font::XS)
-                    .color(color::TEXT_MUTED),
-            );
-        }
-        let mut card = column![picture].spacing(gap::S1_5);
-        if let Some(progress) = entry.progress() {
-            card = card.push(progress_bar(progress, WIDE_W));
-        }
-        card = card.push(lines);
-        button(card)
-            .padding(4)
-            .style(style::button_card)
-            .on_press(Message::OpenItem(entry.id.clone()))
-            .into()
+        let caption = (!sub.is_empty()).then(|| sub.join(" · "));
+        self.wide_tile(
+            &wide_key(&continue_image(entry)),
+            &entry.title,
+            caption,
+            None,
+            Some(entry.progress().unwrap_or(0.0)),
+            Message::OpenItem(entry.id.clone()),
+        )
     }
 
     fn badge_text(&self, badge: &str) -> Option<String> {
@@ -1681,37 +2217,6 @@ impl Browser {
             );
         }
         item.year.map(|y| y.to_string())
-    }
-
-    /// "2021 · Serial · 16+".
-    fn meta_line<'a>(&self, item: &MediaItem) -> Element<'a, Message> {
-        let mut parts = Vec::new();
-        if let Some(year) = item.year {
-            parts.push(year.to_string());
-        }
-        parts.push(
-            if item.is_series() {
-                self.t("home.type_series")
-            } else if item.is_collection() {
-                self.t("search.collections")
-            } else if item.item_type == "episode" {
-                self.t("search.episodes")
-            } else {
-                self.t("home.type_movie")
-            }
-            .to_owned(),
-        );
-        if let Some(cert) = item
-            .certification
-            .clone()
-            .or(item.age_rating.map(|a| format!("{a}+")))
-        {
-            parts.push(cert);
-        }
-        text(parts.join(" · "))
-            .size(font::SM)
-            .color(color::TEXT_BODY)
-            .into()
     }
 
     // -- library
@@ -1829,7 +2334,7 @@ impl Browser {
             Load::Ready(item) => item,
         };
         let mut page = Column::new().spacing(gap::S8);
-        page = page.push(self.item_header(item, state.details.as_ref(), state.flags));
+        page = page.push(self.item_header(state, item));
         if let Some(details) = &state.details {
             page = page.push(self.padded(self.details_block(details)));
             if !details.chapters.is_empty() && !item.is_series() {
@@ -1848,111 +2353,182 @@ impl Browser {
             ));
         }
         if !state.people.is_empty() {
-            page = page.push(self.padded(self.people_block(&state.people)));
+            page = page.push(self.people_block(&state.people));
         }
         page.into()
     }
 
+    /// Detail page header (web `/media/[id]`): a dimmed backdrop band with
+    /// the title logo, the poster reaching up into it, and beside the poster
+    /// the title, info chips, round actions, track pickers and the overview.
     fn item_header<'a>(
         &'a self,
+        state: &'a ItemState,
         item: &'a MediaItem,
-        details: Option<&'a ItemDetails>,
-        flags: Option<ItemFlags>,
     ) -> Element<'a, Message> {
-        let backdrop = self.backdrop(&item.backdrop_url);
-        let title: Element<'a, Message> = match self.images.get(&item.logo_url) {
-            Some(picture) => image(picture.handle.clone())
-                .content_fit(ContentFit::Contain)
-                .width(Length::Fixed(360.0))
-                .height(Length::Fixed(110.0))
-                .into(),
-            None => text(item.title.as_str())
+        let details = state.details.as_ref();
+        let wide = self.width >= 1024.0;
+        let (poster_w, poster_h, overlap) = if wide {
+            (DETAIL_POSTER_W, DETAIL_POSTER_H, DETAIL_OVERLAP)
+        } else {
+            (192.0, 288.0, 112.0)
+        };
+
+        // The band: backdrop at 40 %, fades, the logo right of centre.
+        let mut band = Stack::new()
+            .push(self.cover_backdrop(&item.backdrop_url, BAND_H, 0.4))
+            .push(
+                container(
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fixed(112.0)),
+                )
+                .style(style::container_top_scrim),
+            )
+            .push(
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .style(style::container_bottom_scrim),
+            );
+        if let Some(picture) = self.images.get(&item.logo_url) {
+            let (w, h) = fit_box(picture.width, picture.height, 560.0, BAND_H - 80.0 - 24.0);
+            band = band.push(
+                row![
+                    Space::new().width(Length::FillPortion(38)),
+                    container(
+                        image(picture.handle.clone())
+                            .content_fit(ContentFit::Fill)
+                            .width(Length::Fixed(w))
+                            .height(Length::Fixed(h)),
+                    )
+                    .center(Length::Fill)
+                    .width(Length::FillPortion(54)),
+                    Space::new().width(Length::FillPortion(8)),
+                ]
+                .padding(Padding::ZERO.top(80.0).bottom(gap::S6))
+                .height(Length::Fill),
+            );
+        }
+        band = band.push(
+            container(self.back_button())
+                .padding(Padding::ZERO.top(NAV_H).left(gap::S12 - gap::S2)),
+        );
+        let band = container(band)
+            .width(Length::Fill)
+            .height(Length::Fixed(BAND_H))
+            .clip(true);
+
+        // Title, original title and chips.
+        let mut heading = column![
+            text(item.title.as_str())
                 .size(font::XL4)
                 .font(widget::semibold())
-                .into(),
-        };
-        let mut meta = vec![];
-        if let Some(year) = item.year {
-            meta.push(year.to_string());
+                .line_height(1.15)
+                .color(color::TEXT_STRONG),
+        ]
+        .spacing(gap::S1);
+        if let Some(original) = details
+            .and_then(|d| d.original_title.as_deref())
+            .filter(|o| !o.is_empty() && *o != item.title)
+        {
+            heading = heading.push(
+                text(original)
+                    .size(font::BASE)
+                    .font(widget::semibold())
+                    .color(color::TEXT_BODY),
+            );
         }
-        if let Some(d) = details {
-            if let Some(minutes) = d.runtime_minutes.filter(|m| *m > 0) {
-                meta.push(format_runtime(minutes));
-            }
-            if let Some(rating) = d.rating.filter(|r| *r > 0.0) {
-                meta.push(format!("★ {rating:.1}"));
-            }
-            if let Some(video) = &d.video
-                && !video.label.is_empty()
-            {
-                meta.push(video.label.clone());
-            }
+        let mut chips = Row::new().spacing(gap::S2).align_y(Alignment::Center);
+        if let Some(year) = item.year {
+            chips = chips.push(info_chip(year.to_string()));
+        }
+        if let Some(minutes) = details
+            .and_then(|d| d.runtime_minutes)
+            .filter(|m| *m > 0 && !item.is_series())
+        {
+            chips = chips.push(info_chip(format_runtime(minutes)));
+        }
+        if let (Some(s), Some(e)) = (item.season, item.episode) {
+            chips = chips.push(info_chip(
+                self.t("home.episode_short")
+                    .replace("{season}", &s.to_string())
+                    .replace("{episode}", &e.to_string()),
+            ));
         }
         if let Some(cert) = item
             .certification
             .clone()
             .or(item.age_rating.map(|a| format!("{a}+")))
         {
-            meta.push(cert);
-        }
-        if let (Some(s), Some(e)) = (item.season, item.episode) {
-            meta.push(
-                self.t("home.episode_short")
-                    .replace("{season}", &s.to_string())
-                    .replace("{episode}", &e.to_string()),
+            chips = chips.push(
+                container(text(cert).size(font::XS).font(widget::semibold()))
+                    .padding(Padding::from([2.0, gap::S2]))
+                    .style(style::container_badge_outline),
             );
         }
-        let mut info = column![title].spacing(gap::S3);
-        if let Some(tagline) = details
-            .and_then(|d| d.tagline.as_deref())
-            .filter(|t| !t.is_empty())
-        {
-            info = info.push(
-                text(tagline)
-                    .size(font::BASE)
-                    .color(color::TEXT_MUTED)
-                    .font(widget::semibold()),
+        if let Some(rating) = details.and_then(|d| d.rating).filter(|r| *r > 0.0) {
+            chips = chips.push(
+                container(
+                    row![
+                        widget::icon(Icon::Star, 15.0, color::GOLD),
+                        text(format!("{rating:.1}")).size(font::SM),
+                    ]
+                    .spacing(gap::S1)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([2.0, gap::S2]))
+                .style(style::container_chip),
             );
         }
-        info = info.push(
-            text(meta.join(" · "))
-                .size(font::SM)
-                .color(color::TEXT_BODY),
+        heading = heading.push(
+            container(chips.wrap().vertical_spacing(gap::S2)).padding(Padding::ZERO.top(gap::S2)),
         );
-        if let Some(overview) = item.overview.as_deref().filter(|o| !o.is_empty()) {
-            info = info.push(
-                container(text(overview).size(font::BASE).color(color::TEXT_SECONDARY))
-                    .max_width(680),
-            );
-        }
-        let mut actions = Row::new().spacing(gap::S3).align_y(Alignment::Center);
+
+        // Round actions (web `actionButton`, `MediaActions`).
+        let mut actions = Row::new().spacing(gap::S1).align_y(Alignment::Center);
         if !item.is_series() && !item.is_collection() {
             let play = |from_start| {
                 Message::Play(crate::watch::PlayRequest {
                     item_id: item.id.clone(),
                     title: item.title.clone(),
                     from_start,
-                    start_at: None,
+                    audio: state.audio_pick,
+                    subtitle: state.subtitle_pick.clone(),
+                    ..Default::default()
                 })
             };
             actions = actions
-                .push(widget::primary_button(self.t("home.play")).on_press(play(false)))
-                .push(widget::secondary_button(self.t("player.start_over")).on_press(play(true)))
-                .push(self.download_button(item));
+                .push(round_action(
+                    Icon::Play,
+                    self.t("home.play"),
+                    true,
+                    false,
+                    play(false),
+                ))
+                .push(round_action(
+                    Icon::Replay,
+                    self.t("player.start_over"),
+                    false,
+                    false,
+                    play(true),
+                ));
+            if let Some(download) = self.download_action(item) {
+                actions = actions.push(download);
+            }
         }
-        if let Some(flags) = flags.filter(|_| !item.is_collection()) {
+        if let Some(flags) = state.flags.filter(|_| !item.is_collection()) {
             actions = actions
-                .push(flag_button(
+                .push(round_action(
                     Icon::Check,
                     self.t(if flags.watched {
                         "item.watched"
                     } else {
                         "item.mark_watched"
                     }),
+                    false,
                     flags.watched,
                     Message::ToggleWatched,
                 ))
-                .push(flag_button(
+                .push(round_action(
                     if flags.favorite {
                         Icon::HeartFilled
                     } else {
@@ -1963,26 +2539,169 @@ impl Browser {
                     } else {
                         "item.add_favorite"
                     }),
+                    false,
                     flags.favorite,
                     Message::ToggleFavorite,
                 ));
         }
-        info = info.push(actions);
-        let overlay = container(
-            column![
-                self.back_button(),
-                container(info).align_bottom(Length::Fill)
-            ]
-            .spacing(gap::S2),
-        )
-        .padding(Padding::from([gap::S4, gap::S8]))
-        .width(Length::Fill)
-        .height(Length::Fixed(self.hero_height()))
-        .style(style::container_hero_scrim);
-        stack![backdrop, overlay]
-            .clip(true)
-            .height(Length::Fixed(self.hero_height()))
+        let top = row![container(heading).width(Length::Fill), actions]
+            .spacing(gap::S4)
+            .align_y(Alignment::Center);
+
+        let mut right = column![
+            top,
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+                .style(style::container_tab_line_dim),
+        ]
+        .spacing(20.0);
+        if let Some(pickers) = details
+            .filter(|_| !item.is_series() && !item.is_collection())
+            .and_then(|d| self.track_pickers(state, d))
+        {
+            right = right.push(pickers);
+        }
+        let mut about = column![].spacing(gap::S3).max_width(1024);
+        if let Some(tagline) = details
+            .and_then(|d| d.tagline.as_deref())
+            .filter(|t| !t.is_empty())
+        {
+            about = about.push(
+                text(tagline)
+                    .size(font::LG)
+                    .font(widget::semibold())
+                    .color(color::TEXT_STRONG),
+            );
+        }
+        if let Some(overview) = item.overview.as_deref().filter(|o| !o.is_empty()) {
+            about = about.push(
+                text(overview)
+                    .size(15.0)
+                    .line_height(1.75)
+                    .color(color::TEXT_BODY),
+            );
+        }
+        if let Some(tags) = details.map(|d| &d.tags).filter(|t| !t.is_empty()) {
+            about = about.push(
+                row![
+                    text(self.t("details.tags"))
+                        .size(font::SM)
+                        .color(color::TEXT_SECONDARY),
+                    text(tags.join(", ")).size(font::SM).color(color::GOLD),
+                ]
+                .spacing(gap::S1)
+                .wrap(),
+            );
+        }
+        right = right.push(about);
+
+        let poster =
+            container(self.picture(&item.poster_url, poster_w, poster_h, ContentFit::Cover))
+                .style(style::container_poster_frame);
+        let body = row![
+            column![poster].width(Length::Fixed(poster_w)),
+            container(right)
+                .padding(Padding::ZERO.top(overlap - gap::S2))
+                .width(Length::Fill),
+        ]
+        .spacing(if wide { 40.0 } else { gap::S6 })
+        .padding(Padding::from([0.0, if wide { gap::S12 } else { gap::S8 }]));
+        Stack::new()
+            .push(
+                column![Space::new().height(Length::Fixed(BAND_H - overlap)), body]
+                    .width(Length::Fill),
+            )
+            .push_under(band)
             .into()
+    }
+
+    /// Video line and audio/subtitle pickers before playing (web `StreamPicker`).
+    fn track_pickers<'a>(
+        &'a self,
+        state: &'a ItemState,
+        details: &'a ItemDetails,
+    ) -> Option<Element<'a, Message>> {
+        if details.video.is_none() && details.audio_tracks.is_empty() {
+            return None;
+        }
+        let label = |key| {
+            text(self.t(key))
+                .size(font::SM)
+                .color(color::TEXT_BODY)
+                .width(Length::Fixed(104.0))
+        };
+        let mut lines = column![].spacing(10.0);
+        if let Some(video) = details.video.as_ref().filter(|v| !v.label.is_empty()) {
+            lines = lines.push(
+                row![
+                    label("details.video"),
+                    text(video.label.as_str())
+                        .size(font::SM)
+                        .color(color::TEXT_SECONDARY),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        if !details.audio_tracks.is_empty() {
+            let options: Vec<Choice> = details
+                .audio_tracks
+                .iter()
+                .map(|a| Choice {
+                    id: a.index.to_string(),
+                    label: audio_label(a),
+                })
+                .collect();
+            let current = state
+                .audio_pick
+                .map(i64::from)
+                .or(details.default_audio_index)
+                .or(details
+                    .audio_tracks
+                    .iter()
+                    .find(|a| a.is_default)
+                    .map(|a| a.index))
+                .or(details.audio_tracks.first().map(|a| a.index))
+                .and_then(|index| options.iter().find(|c| c.id == index.to_string()).cloned());
+            lines = lines.push(
+                row![
+                    label("details.audio"),
+                    pick_list(options, current, Message::PickAudio)
+                        .text_size(font::SM)
+                        .padding(Padding::from([gap::S2, gap::S3]))
+                        .width(Length::Fixed(420.0))
+                        .style(style::pick_list),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        let mut options = vec![Choice {
+            id: String::new(),
+            label: self.t("details.subtitles_off").to_owned(),
+        }];
+        options.extend(details.subtitle_tracks.iter().map(|s| Choice {
+            id: s.id.clone(),
+            label: subtitle_label(s),
+        }));
+        let current = match &state.subtitle_pick {
+            Some(id) => options.iter().find(|c| &c.id == id).cloned(),
+            None => details
+                .subtitle_tracks
+                .iter()
+                .find(|s| s.is_default || s.forced)
+                .and_then(|s| options.iter().find(|c| c.id == s.id).cloned())
+                .or_else(|| options.first().cloned()),
+        };
+        lines = lines.push(
+            row![
+                label("details.subtitles"),
+                pick_list(options, current, Message::PickSubtitle)
+                    .text_size(font::SM)
+                    .padding(Padding::from([gap::S2, gap::S3]))
+                    .width(Length::Fixed(420.0))
+                    .style(style::pick_list),
+            ]
+            .align_y(Alignment::Center),
+        );
+        Some(lines.into())
     }
 
     fn details_block<'a>(&self, details: &'a ItemDetails) -> Element<'a, Message> {
@@ -2128,7 +2847,8 @@ impl Browser {
 
     /// The download button of a film or episode page: "Download", or where
     /// its download stands (opens the downloads page).
-    fn download_button<'a>(&self, item: &'a MediaItem) -> Element<'a, Message> {
+    /// Round download action of the detail page; gold once downloaded.
+    fn download_action<'a>(&self, item: &'a MediaItem) -> Option<Element<'a, Message>> {
         let (label, message) = match self.downloaded.get(&item.id) {
             Some(true) => ("downloads.downloaded", Message::OpenDownloads),
             Some(false) => ("downloads.downloading", Message::OpenDownloads),
@@ -2148,15 +2868,15 @@ impl Browser {
                 )
             }
         };
-        flag_button(
+        Some(round_action(
             Icon::Download,
             self.t(label),
+            false,
             self.downloaded.get(&item.id) == Some(&true),
             message,
-        )
+        ))
     }
 
-    /// The small download button of an episode row.
     fn episode_download<'a>(
         &self,
         series: Option<&'a MediaItem>,
@@ -2236,6 +2956,7 @@ impl Browser {
                 title: title.clone(),
                 from_start: false,
                 start_at: None,
+                ..Default::default()
             }));
         let download = self.episode_download(series, season, episode);
         button(
@@ -2250,37 +2971,54 @@ impl Browser {
         .into()
     }
 
-    fn people_block<'a>(&self, people: &'a [Credit]) -> Element<'a, Message> {
-        let names = Row::with_children(people.iter().take(30).map(|credit| {
+    /// Cast and crew as photo cards (web `CastRow`, `PersonCard`).
+    fn people_block<'a>(&'a self, people: &'a [Credit]) -> Element<'a, Message> {
+        let cards = people.iter().take(30).map(|credit| {
             let role = credit
                 .character
                 .clone()
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| credit.role.clone());
-            button(
-                column![
-                    text(credit.name.as_str())
-                        .size(font::SM)
-                        .color(color::TEXT_PRIMARY),
-                    text(role).size(font::XS).color(color::TEXT_MUTED),
-                ]
-                .spacing(2)
-                .width(Length::Fixed(150.0)),
-            )
-            .padding(gap::S2)
-            .style(style::button_card)
-            .on_press_maybe(
-                (!credit.person_id.is_empty())
-                    .then(|| Message::OpenPerson(credit.person_id.clone())),
-            )
-            .into()
-        }))
-        .spacing(gap::S2)
-        .wrap()
-        .vertical_spacing(gap::S2);
-        column![widget::section_title(self.t("people.cast_title")), names]
-            .spacing(gap::S3)
-            .into()
+            let photo: Element<'a, Message> =
+                match credit.image_url.as_deref().filter(|u| !u.is_empty()) {
+                    Some(url) if !self.images.failed(url) => {
+                        self.picture(url, PERSON_W, PERSON_H, ContentFit::Cover)
+                    }
+                    _ => container(
+                        text(initials(&credit.name))
+                            .size(font::XL2)
+                            .font(widget::semibold())
+                            .color(color::TEXT_SUBTLE),
+                    )
+                    .center(Length::Fixed(PERSON_W))
+                    .height(Length::Fixed(PERSON_H))
+                    .style(style::container_placeholder)
+                    .into(),
+                };
+            let card = column![
+                photo,
+                text(credit.name.as_str())
+                    .size(font::SM)
+                    .color(color::TEXT_PRIMARY)
+                    .wrapping(text::Wrapping::None),
+                text(role)
+                    .size(font::XS)
+                    .color(color::TEXT_MUTED)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Length::Fixed(PERSON_W))
+            .clip(true);
+            button(card)
+                .padding(3)
+                .style(style::button_card)
+                .on_press_maybe(
+                    (!credit.person_id.is_empty())
+                        .then(|| Message::OpenPerson(credit.person_id.clone())),
+                )
+                .into()
+        });
+        self.section(self.t("people.cast_title"), carousel(cards))
     }
 
     fn chapters_row<'a>(
@@ -2312,6 +3050,7 @@ impl Browser {
                 title: item.title.clone(),
                 from_start: false,
                 start_at: Some(chapter.start_seconds),
+                ..Default::default()
             }))
             .into()
         });
@@ -2660,23 +3399,6 @@ fn person_image(id: &str) -> String {
     format!("/api/people/{id}/image")
 }
 
-/// A toggle on the detail page: icon and label, gold when on.
-fn flag_button<'a>(glyph: Icon, label: &str, on: bool, message: Message) -> Element<'a, Message> {
-    let tint = if on { color::GOLD } else { color::TEXT_STRONG };
-    button(
-        row![
-            widget::icon(glyph, 18.0, tint),
-            text(label.to_owned()).size(font::SM)
-        ]
-        .spacing(gap::S2)
-        .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([gap::S2, gap::S3]))
-    .style(style::button_secondary)
-    .on_press(message)
-    .into()
-}
-
 fn chip<'a>(label: &str, active: bool, message: Message) -> Element<'a, Message> {
     button(text(label.to_owned()).size(font::SM))
         .padding(Padding::from([gap::S1, gap::S3]))
@@ -2716,17 +3438,225 @@ fn tip<'a>(label: &'a str) -> Element<'a, Message> {
         .into()
 }
 
+/// A tab of the top bar: white when current, with a gold underline.
 fn nav_link<'a>(label: &str, active: bool, message: Message) -> Element<'a, Message> {
+    let line: Element<'a, Message> = if active {
+        container(Space::new().width(Length::Fill).height(Length::Fixed(2.0)))
+            .style(style::container_tab_line)
+            .into()
+    } else {
+        Space::new().height(Length::Fixed(2.0)).into()
+    };
     button(
-        text(label.to_owned())
-            .size(font::SM)
-            .font(widget::semibold())
-            .wrapping(text::Wrapping::None),
+        column![
+            text(label.to_owned())
+                .size(15.0)
+                .wrapping(text::Wrapping::None),
+            line,
+        ]
+        .spacing(gap::S1)
+        .width(Length::Shrink),
     )
-    .padding(Padding::from([gap::S1_5, gap::S2]))
-    .style(style::button_nav(active))
+    .padding(Padding::from([gap::S2, gap::S3]).bottom(gap::S1))
+    .style(style::button_tab(active))
     .on_press(message)
     .into()
+}
+
+/// The home hero's slides: the feed's hero, then distinct recommended,
+/// popular and recent items, five at most (web `+page.svelte`).
+fn hero_items(feed: &HomeFeed) -> Vec<&MediaItem> {
+    let mut picked: Vec<&MediaItem> = Vec::new();
+    let candidates = feed
+        .hero
+        .iter()
+        .chain(&feed.recommended)
+        .chain(&feed.popular)
+        .chain(&feed.recently_added);
+    for item in candidates {
+        if picked.len() >= HERO_ITEMS {
+            break;
+        }
+        if !picked.iter().any(|p| p.id == item.id) {
+            picked.push(item);
+        }
+    }
+    picked
+}
+
+/// Size of a `w` x `h` picture scaled to fit `max_w` x `max_h`.
+fn fit_box(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = (max_w / w).min(max_h / h);
+    ((w * scale).round(), (h * scale).round())
+}
+
+/// The default sans-serif system font at weight 700.
+fn bold() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Bold,
+        ..iced::Font::DEFAULT
+    }
+}
+
+/// A large hero button with an icon (web: `px-8 py-3 md:text-lg`).
+fn hero_button<'a>(
+    glyph: Icon,
+    label: &str,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+    tint: iced::Color,
+) -> button::Button<'a, Message> {
+    button(
+        row![
+            widget::icon(glyph, 24.0, tint),
+            text(label.to_owned())
+                .size(font::LG)
+                .font(widget::semibold()),
+        ]
+        .spacing(gap::S2)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([gap::S3, gap::S8]))
+    .style(style)
+}
+
+/// Badge in the top left corner of a card.
+enum CardBadge {
+    /// "Nowy serial": gold fill.
+    Gold(String),
+    /// "Kolekcja · 2": dark, gold text and a box icon.
+    Collection(String),
+}
+
+fn card_badge<'a>(label: String) -> Element<'a, Message> {
+    container(
+        container(text(label).size(font::XS).font(widget::semibold()))
+            .padding(Padding::from([2.0, gap::S1_5]))
+            .style(style::container_badge_gold),
+    )
+    .padding(gap::S1_5)
+    .into()
+}
+
+/// A rank numeral with a 3 px gold outline and a black fill. Iced draws no
+/// text stroke, so the gold copies are drawn shifted around the black one.
+fn outlined_numeral<'a>(rank: usize) -> Element<'a, Message> {
+    const STROKE: f32 = 3.0;
+    let glyph = |tint: iced::Color| {
+        text(rank.to_string())
+            .size(TOP_NUMERAL)
+            .font(iced::Font {
+                weight: iced::font::Weight::Black,
+                ..iced::Font::DEFAULT
+            })
+            .line_height(1.0)
+            .color(tint)
+    };
+    let mut layers = Stack::new();
+    let steps = 16;
+    for step in 0..steps {
+        let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
+        let (dx, dy) = (angle.cos() * STROKE, angle.sin() * STROKE);
+        layers = layers.push(container(glyph(color::GOLD)).padding(Padding {
+            top: STROKE + dy,
+            left: STROKE + dx,
+            right: STROKE - dx,
+            bottom: STROKE - dy,
+        }));
+    }
+    layers
+        .push(container(glyph(color::BASE)).padding(STROKE))
+        .into()
+}
+
+/// Round icon action of the detail page with a tooltip: gold play, or an
+/// outlined circle that turns gold when `on`.
+fn round_action<'a>(
+    glyph: Icon,
+    label: &str,
+    primary: bool,
+    on: bool,
+    message: Message,
+) -> Element<'a, Message> {
+    let tint = if primary {
+        color::TEXT_ON_GOLD
+    } else if on {
+        color::GOLD
+    } else {
+        color::TEXT_STRONG
+    };
+    let px = if primary { 52.0 } else { 44.0 };
+    tooltip(
+        button(container(widget::icon(glyph, 24.0, tint)).center(Length::Fixed(px)))
+            .padding(0)
+            .style(style::button_round(primary, on))
+            .on_press(message),
+        tip_owned(label.to_owned()),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+/// An info chip of the detail page (year, length, rating).
+fn info_chip<'a>(label: String) -> Element<'a, Message> {
+    container(text(label).size(font::SM))
+        .padding(Padding::from([2.0, gap::S2]))
+        .style(style::container_chip)
+        .into()
+}
+
+/// A tooltip label for text built at run time.
+fn tip_owned<'a>(label: String) -> Element<'a, Message> {
+    container(text(label).size(font::XS))
+        .padding(gap::S1_5)
+        .style(style::container_raised)
+        .into()
+}
+
+/// "Polski · E-AC-3 · 5.1" for an audio track.
+fn audio_label(track: &lisek_core::AudioOption) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(name) = track.title.clone().or(track.language.clone()) {
+        parts.push(name);
+    }
+    if let Some(codec) = track.codec.as_deref().filter(|c| !c.is_empty()) {
+        parts.push(codec.to_uppercase());
+    }
+    match track.channels {
+        Some(6) => parts.push("5.1".into()),
+        Some(8) => parts.push("7.1".into()),
+        Some(2) => parts.push("2.0".into()),
+        Some(1) => parts.push("1.0".into()),
+        _ => {}
+    }
+    if parts.is_empty() {
+        parts.push(format!("#{}", track.index));
+    }
+    parts.join(" · ")
+}
+
+/// "Polski · SRT" for a subtitle track.
+fn subtitle_label(track: &lisek_core::SubtitleOption) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(name) = track.title.clone().or(track.language.clone()) {
+        parts.push(name);
+    }
+    if let Some(codec) = track.codec.as_deref().filter(|c| !c.is_empty()) {
+        parts.push(codec.to_uppercase());
+    }
+    if parts.is_empty() {
+        parts.push(track.id.clone());
+    }
+    parts.join(" · ")
+}
+
+/// "JD" for "Jan Dąbrowski": the placeholder of a person without a photo.
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 fn progress_bar<'a>(progress: f32, width: f32) -> Element<'a, Message> {

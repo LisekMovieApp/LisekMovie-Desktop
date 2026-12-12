@@ -31,9 +31,10 @@ pub use books::{
     EbookProgress, ReaderKind,
 };
 pub use browse::{
-    Chapter, Collection, Credit, Episode, FilmographyEntry, FlagsUpdate, HomeFeed, ImageResponse,
-    ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
-    LibrarySort, MediaItem, Person, SearchResults, SeasonCard, SeasonPage, WatchState,
+    AudioOption, Chapter, Collection, Credit, Episode, FilmographyEntry, FlagsUpdate, HomeFeed,
+    ImageResponse, ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery,
+    LibraryRow, LibrarySort, MediaItem, Person, SearchResults, SeasonCard, SeasonPage,
+    SubtitleOption, WatchState,
 };
 pub use client::ApiClient;
 pub use client_info::ClientInfo;

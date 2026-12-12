@@ -279,3 +279,315 @@ pub fn container_badge(_theme: &Theme) -> container::Style {
         ..container::Style::default()
     }
 }
+
+/// A linear gradient from `from` (at the start edge) to transparent.
+/// `angle` follows `iced::gradient::Linear`: 0 runs bottom to top,
+/// `PI / 2` left to right, `PI` top to bottom.
+fn fade(angle: f32, stops: &[(f32, Color)]) -> Background {
+    let mut gradient = iced::gradient::Linear::new(iced::Radians(angle));
+    for (offset, stop) in stops {
+        gradient = gradient.add_stop(*offset, *stop);
+    }
+    Background::Gradient(gradient.into())
+}
+
+/// Navigation tab (web `Navbar`: `text-neutral-300`, white on hover and when
+/// current; the current tab also gets a gold underline, drawn by the caller).
+pub fn button_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let text = match (active, status) {
+            (true, _) => color::TEXT_STRONG,
+            (false, button::Status::Hovered | button::Status::Pressed) => color::TEXT_STRONG,
+            (false, button::Status::Disabled) => color::TEXT_DISABLED,
+            (false, button::Status::Active) => color::TEXT_BODY,
+        };
+        let fill = match status {
+            button::Status::Pressed => Some(Background::Color(color::HOVER)),
+            _ => None,
+        };
+        button::Style {
+            background: fill,
+            text_color: text,
+            border: border(Color::TRANSPARENT, 0.0, radius::MD),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// The gold underline of the current navigation tab.
+pub fn container_tab_line(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::GOLD)),
+        border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+        ..container::Style::default()
+    }
+}
+
+/// Top bar over the page (web `Navbar`): a fade from black over a hero,
+/// near-solid black once the page is scrolled.
+pub fn container_navbar(solid: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(if solid {
+            Background::Color(Color::from_rgba8(0, 0, 0, 0.85))
+        } else {
+            fade(
+                std::f32::consts::PI,
+                &[
+                    (0.0, Color::from_rgba8(0, 0, 0, 0.80)),
+                    (0.5, Color::from_rgba8(0, 0, 0, 0.40)),
+                    (1.0, Color::TRANSPARENT),
+                ],
+            )
+        }),
+        shadow: if solid {
+            Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.5),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 24.0,
+            }
+        } else {
+            Shadow::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Bottom fade of a 16:9 card behind its title
+/// (web `MediaCard`: `from-black/85 via-black/40 to-transparent`).
+pub fn container_card_scrim(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(fade(
+            0.0,
+            &[
+                (0.0, Color::from_rgba8(0, 0, 0, 0.85)),
+                (0.5, Color::from_rgba8(0, 0, 0, 0.40)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )),
+        border: border(Color::TRANSPARENT, 0.0, radius::MD),
+        ..container::Style::default()
+    }
+}
+
+/// Top fade of the hero, under the transparent navigation bar
+/// (web `HeroBanner`: `from-black/75 to-transparent`).
+pub fn container_top_scrim(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(fade(
+            std::f32::consts::PI,
+            &[
+                (0.0, Color::from_rgba8(0, 0, 0, 0.75)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )),
+        ..container::Style::default()
+    }
+}
+
+/// Left fade of the hero behind its text
+/// (web `HeroBanner`: `from-black/85 via-black/35 to-transparent`).
+pub fn container_left_scrim(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(fade(
+            std::f32::consts::FRAC_PI_2,
+            &[
+                (0.0, Color::from_rgba8(0, 0, 0, 0.85)),
+                (0.5, Color::from_rgba8(0, 0, 0, 0.35)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )),
+        ..container::Style::default()
+    }
+}
+
+/// Bottom fade of the hero into the page (web: `from-base via-base/60`).
+pub fn container_bottom_scrim(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(fade(
+            0.0,
+            &[
+                (0.0, color::BASE),
+                (0.4, color::BASE.scale_alpha(0.6)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )),
+        ..container::Style::default()
+    }
+}
+
+/// Gold badge on a card ("Nowy serial"): gold fill, black text.
+pub fn container_badge_gold(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_ON_GOLD),
+        background: Some(Background::Color(color::GOLD)),
+        border: border(Color::TRANSPARENT, 0.0, radius::SM),
+        ..container::Style::default()
+    }
+}
+
+/// Dark badge with gold text and a faint gold ring ("Kolekcja · 2", chips on
+/// the detail page).
+pub fn container_badge_outline(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::GOLD),
+        background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.75))),
+        border: border(color::GOLD.scale_alpha(0.4), 1.0, radius::SM),
+        ..container::Style::default()
+    }
+}
+
+/// Metadata chip on the detail page (`rounded border border-white/15
+/// bg-black/40 text-xs`).
+pub fn container_chip(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_SECONDARY),
+        background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.40))),
+        border: border(Color::from_rgba8(0xff, 0xff, 0xff, 0.15), 1.0, radius::SM),
+        ..container::Style::default()
+    }
+}
+
+/// Translucent button over a picture ("Więcej informacji" on the hero:
+/// `bg-white/20 hover:bg-white/30 text-white`).
+pub fn button_glass(_theme: &Theme, status: button::Status) -> button::Style {
+    let fill = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            Color::from_rgba8(0xff, 0xff, 0xff, 0.30)
+        }
+        _ => Color::from_rgba8(0xff, 0xff, 0xff, 0.20),
+    };
+    button::Style {
+        background: Some(Background::Color(fill)),
+        text_color: Color::WHITE,
+        border: border(Color::TRANSPARENT, 0.0, radius::MD),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Round action on the detail page: gold play, or an outlined circle that
+/// turns gold when `on` (watched, favourite).
+pub fn button_round(primary: bool, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (fill, text, line) = if primary {
+            (
+                if hover { color::GOLD_DIM } else { color::GOLD },
+                color::TEXT_ON_GOLD,
+                Color::TRANSPARENT,
+            )
+        } else {
+            (
+                if hover {
+                    color::HOVER
+                } else {
+                    Color::TRANSPARENT
+                },
+                if on { color::GOLD } else { color::TEXT_STRONG },
+                if on || hover {
+                    color::GOLD
+                } else {
+                    Color::from_rgba8(0xff, 0xff, 0xff, 0.40)
+                },
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: text,
+            border: border(line, if primary { 0.0 } else { 1.5 }, radius::FULL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Dropdown menu (web `UserMenu`: `bg-black/85 border-white/10 rounded-2xl`).
+pub fn container_menu(_theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(color::TEXT_PRIMARY),
+        background: Some(Background::Color(Color::from_rgba8(0x0a, 0x0a, 0x0a, 0.97))),
+        border: border(Color::from_rgba8(0xff, 0xff, 0xff, 0.10), 1.0, radius::XL2),
+        ..container::Style::default()
+    }
+}
+
+/// A row of a dropdown menu.
+pub fn button_menu_item(_theme: &Theme, status: button::Status) -> button::Style {
+    let fill = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(Background::Color(color::HOVER)),
+        _ => None,
+    };
+    button::Style {
+        background: fill,
+        text_color: color::TEXT_SECONDARY,
+        border: border(Color::TRANSPARENT, 0.0, radius::LG),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// A thin divider (`border-white/10`).
+pub fn container_tab_line_dim(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba8(0xff, 0xff, 0xff, 0.10))),
+        ..container::Style::default()
+    }
+}
+
+/// Frame of the detail page poster (`rounded-lg ring-1 ring-white/10`,
+/// deep shadow).
+pub fn container_poster_frame(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(Color::from_rgba8(0xff, 0xff, 0xff, 0.10), 1.0, radius::LG),
+        shadow: Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.7),
+            offset: Vector::new(0.0, 20.0),
+            blur_radius: 50.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A slide dot of the hero: a wide gold bar for the current slide.
+pub fn button_dot(current: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let fill = match (current, status) {
+            (true, _) => color::GOLD,
+            (false, button::Status::Hovered | button::Status::Pressed) => {
+                Color::from_rgba8(0xff, 0xff, 0xff, 0.70)
+            }
+            (false, _) => Color::from_rgba8(0xff, 0xff, 0xff, 0.40),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: color::TEXT_STRONG,
+            border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Drop-down list (web `.pick`: dark field, neutral border, gold when open).
+pub fn pick_list(
+    _theme: &Theme,
+    status: iced::widget::pick_list::Status,
+) -> iced::widget::pick_list::Style {
+    use iced::widget::pick_list::Status;
+    let line = match status {
+        Status::Active => color::BORDER,
+        Status::Hovered => color::GOLD_DIM,
+        Status::Opened { .. } => color::GOLD,
+    };
+    iced::widget::pick_list::Style {
+        text_color: color::TEXT_PRIMARY,
+        placeholder_color: color::TEXT_SUBTLE,
+        handle_color: color::TEXT_MUTED,
+        background: Background::Color(color::SURFACE_RAISED),
+        border: border(line, 1.0, radius::MD),
+    }
+}

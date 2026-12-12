@@ -38,7 +38,7 @@ const NEXT_COUNTDOWN: u64 = 10;
 const SEEK_STEP: Duration = Duration::from_secs(10);
 
 /// What to play.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayRequest {
     pub item_id: String,
     /// Shown until the server answers.
@@ -47,6 +47,12 @@ pub struct PlayRequest {
     pub from_start: bool,
     /// Start here (seconds), e.g. at a chapter. Wins over `from_start`.
     pub start_at: Option<f64>,
+    /// Audio track picked on the detail page (ffprobe index); `None`: the
+    /// server's choice.
+    pub audio: Option<i32>,
+    /// Subtitle picked on the detail page: a track id, or empty for none;
+    /// `None`: the server's choice.
+    pub subtitle: Option<String>,
 }
 
 /// Messages of the player screen.
@@ -436,6 +442,8 @@ impl Watch {
                 .or(self.request.start_at)
                 .or(self.request.from_start.then_some(0.0)),
             max_height: self.max_height,
+            audio_stream_index: self.request.audio,
+            subtitle: self.request.subtitle.clone(),
             ..StartRequest::default()
         };
         Task::perform(
@@ -463,6 +471,7 @@ impl Watch {
             title: next.title.clone(),
             from_start: false,
             start_at: None,
+            ..Default::default()
         })
     }
 

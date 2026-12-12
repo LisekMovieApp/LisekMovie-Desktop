@@ -224,6 +224,11 @@ impl Images {
         self.handles.get(path)
     }
 
+    /// Whether loading `path` failed (no such picture on the server).
+    pub fn failed(&self, path: &str) -> bool {
+        self.failed.contains(path)
+    }
+
     /// Starts loading the images that are not loaded or loading yet.
     pub fn request<'a, M: Send + 'static>(
         &mut self,
@@ -243,7 +248,7 @@ impl Images {
             self.pending.insert(path.to_owned());
             let client = client.clone();
             let path = path.to_owned();
-            let file = self.dir.as_ref().map(|d| d.join(file_name(&path)));
+            let file = self.dir.as_ref().map(|d| d.join(file_name(source(&path))));
             tasks.push(Task::perform(load(client, path, shape, file), done));
         }
         Task::batch(tasks)
@@ -265,6 +270,22 @@ impl Images {
                 self.failed.insert(loaded.path);
             }
         }
+    }
+}
+
+/// The server path of a cache key. A key may end in `#<shape>` when one
+/// image is shown in two shapes (a backdrop in a hero and on a 16:9 card):
+/// each shape is a picture of its own, the download and disk copy are shared.
+pub fn source(key: &str) -> &str {
+    key.split_once('#').map_or(key, |(path, _)| path)
+}
+
+/// Key of `path` cropped to a 16:9 card (see [`source`]).
+pub fn wide_key(path: &str) -> String {
+    if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}#wide")
     }
 }
 
@@ -306,7 +327,7 @@ impl Meta {
 }
 
 async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBuf>) -> Loaded {
-    let picture = match fetch(&client, &path, file.as_deref()).await {
+    let picture = match fetch(&client, source(&path), file.as_deref()).await {
         Some(bytes) => decode_off_thread(bytes, shape).await,
         None => None,
     };

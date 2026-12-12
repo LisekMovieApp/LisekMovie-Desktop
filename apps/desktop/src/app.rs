@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Column, button, column, container, operation, row, scrollable, space, svg, text, text_input,
+    Column, button, column, container, operation, row, scrollable, space, stack, svg, text,
+    text_input,
 };
 use iced::{Alignment, Element, Length, Padding, Size, Subscription, Task, Theme, window};
 
@@ -359,6 +360,9 @@ impl App {
         }
         if let Screen::Watch(watch) = &self.screen {
             subs.push(watch.subscription().map(Message::Watch));
+        }
+        if let Screen::Browse(browser) = &self.screen {
+            subs.push(browser.subscription().map(Message::Browse));
         }
         if let Some(audio) = &self.audio {
             subs.push(audio.subscription().map(Message::Audio));
@@ -804,8 +808,9 @@ impl App {
                 if let Screen::Watch(watch) = &mut self.screen {
                     watch.resize((size.width, size.height));
                 }
-                if let Screen::Browse(browser) = &mut self.screen {
+                if let Some(browser) = self.browser_mut() {
                     browser.width = size.width;
+                    browser.height = size.height;
                 }
             }
             Message::CloseRequested(id) => {
@@ -1048,6 +1053,7 @@ impl App {
         };
         let (mut browser, task) = Browser::open(self.lang, id, name, client, images);
         browser.width = self.width;
+        browser.height = self.height;
         browser.downloaded = self.downloads.states();
         self.screen = Screen::Browse(Box::new(browser));
         Task::batch([check, task.map(Message::Browse)])
@@ -1381,6 +1387,7 @@ impl App {
             title: entry.title.clone(),
             from_start: false,
             start_at: Some(entry.position_seconds).filter(|p| *p > 0.0),
+            ..Default::default()
         };
         let watch = crate::watch::Watch::open_local(
             self.lang,
@@ -1790,10 +1797,16 @@ impl App {
             Screen::Login(form) => self.login_view(form),
             Screen::ChangePassword(form) => self.password_view(form),
             Screen::Browse(browser) => {
-                let mut page = column![
-                    browser.nav().map(Message::Browse),
+                // The bar lies over the page, as on the web: the hero and the
+                // detail backdrop run under it.
+                let mut layers = stack![
                     browser.view().map(Message::Browse),
+                    browser.nav().map(Message::Browse),
                 ];
+                if let Some(menu) = browser.overlay() {
+                    layers = layers.push(menu.map(Message::Browse));
+                }
+                let mut page = column![layers.height(Length::Fill)];
                 if let Some(audio) = &self.audio {
                     page = page.push(audio.view(browser.image_cache()).map(Message::Audio));
                 }
