@@ -684,3 +684,84 @@ pub fn button_pill(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style
         }
     }
 }
+
+/// A colour at the given opacity (Tailwind `text-gold/70`).
+pub fn fade_color(color: Color, alpha: f32) -> Color {
+    Color { a: alpha, ..color }
+}
+
+/// Player seek and volume bars (web `Seekbar`: white/20 rail, gold fill,
+/// a gold knob that grows on hover).
+pub fn slider_gold(
+    _theme: &Theme,
+    status: iced::widget::slider::Status,
+) -> iced::widget::slider::Style {
+    use iced::widget::slider::{Handle, HandleShape, Rail, Status, Style};
+    let (rail, radius) = match status {
+        Status::Active => (4.0, 5.0),
+        Status::Hovered | Status::Dragged => (6.0, 7.0),
+    };
+    Style {
+        rail: Rail {
+            backgrounds: (
+                Background::Color(color::GOLD),
+                Background::Color(Color::from_rgba8(0xff, 0xff, 0xff, 0.20)),
+            ),
+            width: rail,
+            border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+        },
+        handle: Handle {
+            shape: HandleShape::Circle { radius },
+            background: Background::Color(color::GOLD),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        },
+    }
+}
+
+/// Player buttons (web: bare white icons that brighten on hover).
+pub fn button_player(_theme: &Theme, status: button::Status) -> button::Style {
+    let fill = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            Some(Background::Color(Color::from_rgba8(0xff, 0xff, 0xff, 0.12)))
+        }
+        _ => None,
+    };
+    button::Style {
+        background: fill,
+        text_color: color::TEXT_STRONG,
+        border: border(Color::TRANSPARENT, 0.0, radius::FULL),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Top fade of the player (web `from-black/85 via-black/45`).
+pub fn container_player_top(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(fade(
+            std::f32::consts::PI,
+            &[
+                (0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.85)),
+                (0.5, Color::from_rgba(0.0, 0.0, 0.0, 0.45)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )),
+        ..container::Style::default()
+    }
+}
+
+/// Bottom fade of the player (web `from-black via-black/65`).
+pub fn container_player_bottom(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(fade(
+            0.0,
+            &[
+                (0.0, Color::BLACK),
+                (0.45, Color::from_rgba(0.0, 0.0, 0.0, 0.65)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )),
+        ..container::Style::default()
+    }
+}

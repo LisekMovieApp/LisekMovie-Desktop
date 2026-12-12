@@ -398,11 +398,16 @@ impl BooksPage {
                 }
                 none
             }
-            Message::ListenAt(at) => match &self.detail {
-                Some(Detail::Audio(Load::Ready(book))) => (
-                    Task::done(Message::Listen(Box::new(book.clone()), at)),
-                    Vec::new(),
-                ),
+            Message::ListenAt(at) => match &mut self.detail {
+                Some(Detail::Audio(Load::Ready(book))) => {
+                    // Mark the picked chapter at once (gold), as on the web.
+                    book.book.position_seconds = Some(at);
+                    book.book.finished = false;
+                    (
+                        Task::done(Message::Listen(Box::new(book.clone()), at)),
+                        Vec::new(),
+                    )
+                }
                 _ => none,
             },
             Message::ReadFile(file) => match &self.detail {

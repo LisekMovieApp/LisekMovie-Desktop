@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Column, Space, button, column, container, image, mouse_area, row, slider, stack, text,
+    Column, Row, Space, button, column, container, image, mouse_area, row, slider, stack, text,
 };
 use iced::{
     Alignment, Background, Color, ContentFit, Element, Length, Padding, Subscription, Task,
@@ -174,7 +174,7 @@ const TRICKPLAY_SHEET_MAX: u64 = 16 * 1024 * 1024;
 const PREVIEW_WIDTH: f32 = 240.0;
 /// Distance of the preview from the bottom of the window: above the seek
 /// bar (control padding, button row, bar and gaps).
-const PREVIEW_BOTTOM: f32 = 96.0;
+const PREVIEW_BOTTOM: f32 = 108.0;
 
 /// The player screen.
 pub struct Watch {
@@ -799,7 +799,8 @@ impl Watch {
     /// Width of the seek bar in logical pixels (the bar fills the window
     /// between the control padding).
     fn seekbar_width(&self) -> f32 {
-        (self.size.0 - 2.0 * gap::S6).max(1.0)
+        // Side padding, then the "−1:23:45" column and its gap.
+        (self.size.0 - 2.0 * gap::S8 - 80.0 - gap::S4).max(1.0)
     }
 
     /// Picks the thumbnail for the dragged or hovered moment.
@@ -1150,14 +1151,40 @@ impl Watch {
     }
 
     fn controls(&self) -> Element<'_, Message> {
-        let top = row![
-            widget::icon_button(Icon::Back).on_press(Message::Close),
-            text(self.display_title())
-                .size(font::LG)
-                .font(widget::semibold()),
-        ]
-        .spacing(gap::S3)
-        .align_y(Alignment::Center);
+        use lisek_ui::theme::style;
+        // Web player: bare white icons in round hit areas, 28 px.
+        let control = |glyph: Icon, size: f32, on: bool, message: Message| {
+            button(
+                container(widget::icon(
+                    glyph,
+                    size,
+                    if on { color::GOLD } else { color::TEXT_STRONG },
+                ))
+                .center(Length::Fixed(48.0)),
+            )
+            .padding(0)
+            .style(style::button_player)
+            .on_press(message)
+        };
+
+        let top = container(
+            row![
+                control(Icon::Back, 28.0, false, Message::Close),
+                text(self.display_title())
+                    .size(font::XL2)
+                    .font(iced::Font {
+                        weight: iced::font::Weight::Bold,
+                        ..iced::Font::DEFAULT
+                    })
+                    .color(color::TEXT_STRONG)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(gap::S3)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([gap::S6, gap::S8]).bottom(80.0))
+        .width(Length::Fill)
+        .style(style::container_player_top);
 
         let duration = self.known_duration();
         let position = self
@@ -1171,10 +1198,23 @@ impl Watch {
             Message::SeekDrag,
         )
         .on_release(Message::SeekRelease)
-        .step(1.0_f32);
+        .step(1.0_f32)
+        .height(24.0)
+        .style(style::slider_gold);
         let seekbar = mouse_area(seekbar)
             .on_move(|point| Message::SeekHover(point.x))
             .on_exit(Message::SeekHoverEnd);
+        let remaining = duration.saturating_sub(position);
+        let seek_row = row![
+            container(seekbar).width(Length::Fill),
+            text(format!("−{}", format_time(remaining)))
+                .size(font::BASE)
+                .color(color::TEXT_STRONG)
+                .width(Length::Fixed(80.0))
+                .align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(gap::S4)
+        .align_y(Alignment::Center);
 
         let play_icon = if self.status.paused || self.status.ended {
             Icon::Play
@@ -1189,86 +1229,105 @@ impl Watch {
             Icon::Volume
         };
         let mut bar = row![
-            widget::icon_button(play_icon).on_press(Message::TogglePause),
-            widget::icon_button(Icon::Rewind).on_press(Message::SeekBy(-10)),
-            widget::icon_button(Icon::Forward).on_press(Message::SeekBy(10)),
-            widget::icon_button(volume_icon).on_press(Message::ToggleMute),
+            control(play_icon, 32.0, false, Message::TogglePause),
+            control(Icon::Rewind, 28.0, false, Message::SeekBy(-10)),
+            control(Icon::Forward, 28.0, false, Message::SeekBy(10)),
+            control(volume_icon, 28.0, false, Message::ToggleMute),
             slider(0.0..=100.0, self.status.volume as f32, Message::Volume)
-                .width(Length::Fixed(110.0)),
-            text(format!(
-                "{} / {}",
-                format_time(position),
-                format_time(duration)
-            ))
-            .size(font::SM)
-            .color(color::TEXT_BODY),
+                .width(Length::Fixed(96.0))
+                .style(style::slider_gold),
+            container(
+                text(format!(
+                    "{} / {}",
+                    format_time(position),
+                    format_time(duration)
+                ))
+                .size(font::BASE)
+                .color(color::TEXT_PRIMARY),
+            )
+            .padding(Padding::ZERO.left(gap::S2)),
             Space::new().width(Length::Fill),
         ]
-        .spacing(gap::S2)
+        .spacing(gap::S1)
         .align_y(Alignment::Center);
-        if self.status.tracks(TrackKind::Audio).count() > 1 {
-            bar = bar.push(
-                button(text(self.t("browse.audio")).size(font::SM))
-                    .style(lisek_ui::theme::style::button_chip(
-                        self.menu == Some(Menu::Audio),
-                    ))
-                    .on_press(Message::ToggleMenu(Menu::Audio)),
-            );
-        }
-        if !self.chapters.is_empty() {
-            bar = bar.push(
-                button(text(self.t("item.chapters")).size(font::SM))
-                    .style(lisek_ui::theme::style::button_chip(
-                        self.menu == Some(Menu::Chapters),
-                    ))
-                    .on_press(Message::ToggleMenu(Menu::Chapters)),
-            );
-        }
-        // Downloaded files play as they are.
-        if !self.is_offline() {
-            bar = bar.push(
-                button(text(quality_label(self.lang, self.quality)).size(font::SM))
-                    .style(lisek_ui::theme::style::button_chip(
-                        self.menu == Some(Menu::Quality),
-                    ))
-                    .on_press(Message::ToggleMenu(Menu::Quality)),
-            );
-        }
-        bar = bar.push(
-            widget::icon_button(Icon::Subtitles).on_press(Message::ToggleMenu(Menu::Subtitles)),
-        );
         if self.next.is_some() {
-            bar = bar.push(widget::icon_button(Icon::Next).on_press(Message::PlayNext));
+            bar = bar.push(control(Icon::Next, 28.0, false, Message::PlayNext));
         }
-        bar = bar.push(
-            widget::icon_button(if self.fullscreen {
+        // Web: one button for audio and subtitles, one for the rest.
+        let tracks_open = matches!(self.menu, Some(Menu::Audio | Menu::Subtitles));
+        let settings_open = matches!(self.menu, Some(Menu::Quality | Menu::Chapters));
+        bar = bar.push(control(
+            Icon::Subtitles,
+            28.0,
+            tracks_open,
+            Message::ToggleMenu(Menu::Subtitles),
+        ));
+        let has_settings = !self.is_offline() || !self.chapters.is_empty();
+        if has_settings {
+            let first = if self.is_offline() {
+                Menu::Chapters
+            } else {
+                Menu::Quality
+            };
+            bar = bar.push(control(
+                Icon::Tune,
+                28.0,
+                settings_open,
+                Message::ToggleMenu(first),
+            ));
+        }
+        bar = bar.push(control(
+            if self.fullscreen {
                 Icon::FullscreenExit
             } else {
                 Icon::Fullscreen
-            })
-            .on_press(Message::ToggleFullscreen),
-        );
+            },
+            28.0,
+            false,
+            Message::ToggleFullscreen,
+        ));
 
         // Always the same children, so the seek bar and the buttons keep
         // their widget state (hover, press) when a menu opens or closes.
-        let menu: Element<'_, Message> = match self.menu {
-            Some(menu) => container(self.track_menu(menu))
-                .align_right(Length::Fill)
-                .into(),
-            None => Space::new().height(Length::Shrink).into(),
+        let menu: Element<'_, Message> = if tracks_open {
+            let mut panes = Row::new().spacing(gap::S2);
+            if self.status.tracks(TrackKind::Audio).count() > 1 {
+                panes = panes.push(self.titled_menu("details.audio", Menu::Audio));
+            }
+            panes = panes.push(self.titled_menu("details.subtitles", Menu::Subtitles));
+            container(panes).align_right(Length::Fill).into()
+        } else if settings_open {
+            let mut panes = Row::new().spacing(gap::S2);
+            if !self.is_offline() {
+                panes = panes.push(self.titled_menu("settings.quality", Menu::Quality));
+            }
+            if !self.chapters.is_empty() {
+                panes = panes.push(self.titled_menu("item.chapters", Menu::Chapters));
+            }
+            container(panes).align_right(Length::Fill).into()
+        } else {
+            Space::new().height(Length::Shrink).into()
         };
-        let bottom = Column::new()
-            .spacing(gap::S2)
-            .push(menu)
-            .push(seekbar)
-            .push(bar);
+        let bottom = container(
+            Column::new()
+                .spacing(gap::S1)
+                .push(menu)
+                .push(seek_row)
+                .push(bar),
+        )
+        .padding(Padding::from([gap::S6, gap::S8]).top(112.0))
+        .width(Length::Fill)
+        .style(style::container_player_bottom);
 
-        container(column![top, Space::new().height(Length::Fill), bottom].spacing(gap::S2))
-            .padding(Padding::from([gap::S4, gap::S6]))
+        column![top, Space::new().height(Length::Fill), bottom]
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(lisek_ui::theme::style::container_hero_scrim)
             .into()
+    }
+
+    /// A track menu with its heading (web `TrackMenu` sections).
+    fn titled_menu(&self, key: &'static str, menu: Menu) -> Element<'_, Message> {
+        self.track_menu_with(Some(self.t(key)), menu)
     }
 
     /// The thumbnail above the seek bar, under the pointer.
@@ -1302,7 +1361,7 @@ impl Watch {
             .width(Length::Fill)
             .height(Length::Fill)
             .align_bottom(Length::Fill)
-            .padding(Padding::from([0.0, gap::S6]).bottom(PREVIEW_BOTTOM))
+            .padding(Padding::from([0.0, gap::S8]).bottom(PREVIEW_BOTTOM))
             .into(),
         )
     }
@@ -1311,8 +1370,19 @@ impl Watch {
         self.request.title.clone()
     }
 
-    fn track_menu(&self, menu: Menu) -> Element<'_, Message> {
+    fn track_menu_with(&self, heading: Option<&'static str>, menu: Menu) -> Element<'_, Message> {
         let mut items = Column::new().spacing(gap::S1).width(Length::Fixed(300.0));
+        if let Some(heading) = heading {
+            items = items.push(
+                container(
+                    text(heading)
+                        .size(font::XS)
+                        .font(widget::semibold())
+                        .color(color::TEXT_MUTED),
+                )
+                .padding(Padding::from([gap::S1, gap::S2])),
+            );
+        }
         let entry = |label: String, selected: bool, message: Message| {
             button(text(label).size(font::SM))
                 .width(Length::Fill)

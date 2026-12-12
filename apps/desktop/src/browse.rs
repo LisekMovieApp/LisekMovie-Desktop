@@ -1401,8 +1401,12 @@ impl Browser {
                     Page::Books(page) => page.library_id() == library.id,
                     _ => false,
                 };
-            tabs = tabs.push(nav_link(
+            tabs = tabs.push(nav_link_with(
                 &library.name,
+                library
+                    .subtitle
+                    .as_deref()
+                    .filter(|_| library.subtitle_in_nav),
                 active,
                 Message::OpenLibrary(library.id.clone()),
             ));
@@ -2023,10 +2027,12 @@ impl Browser {
                 .and_then(|b| self.badge_text(b))
                 .map(CardBadge::Gold)
         };
-        let picture = if item.backdrop_url.is_empty() {
+        // No backdrop, or it failed to load: the poster, cropped to 16:9.
+        let backdrop = wide_key(&item.backdrop_url);
+        let picture = if backdrop.is_empty() || self.images.failed(&backdrop) {
             wide_key(&item.poster_url)
         } else {
-            wide_key(&item.backdrop_url)
+            backdrop
         };
         self.wide_tile(
             &picture,
@@ -2151,9 +2157,8 @@ impl Browser {
                 .into(),
             None => {
                 let placeholder = container(widget::icon(Icon::Film, 32.0, color::TEXT_DISABLED))
-                    .width(Length::Fixed(width))
-                    .height(Length::Fixed(height))
-                    .center(Length::Fixed(width))
+                    .center_x(Length::Fixed(width))
+                    .center_y(Length::Fixed(height))
                     .style(style::container_placeholder);
                 if path.is_empty() {
                     return placeholder.into();
@@ -3605,6 +3610,17 @@ fn tip<'a>(label: &'a str) -> Element<'a, Message> {
 
 /// A tab of the top bar: white when current, with a gold underline.
 fn nav_link<'a>(label: &str, active: bool, message: Message) -> Element<'a, Message> {
+    nav_link_with(label, None, active, message)
+}
+
+/// A tab with the library's subtitle after its name, small and gold (web
+/// `LibraryTitle` "inline", e.g. "Anime · Seriale").
+fn nav_link_with<'a>(
+    label: &str,
+    subtitle: Option<&str>,
+    active: bool,
+    message: Message,
+) -> Element<'a, Message> {
     let line: Element<'a, Message> = if active {
         container(Space::new().width(Length::Fill).height(Length::Fixed(2.0)))
             .style(style::container_tab_line)
@@ -3614,9 +3630,24 @@ fn nav_link<'a>(label: &str, active: bool, message: Message) -> Element<'a, Mess
     };
     button(
         column![
-            text(label.to_owned())
-                .size(15.0)
-                .wrapping(text::Wrapping::None),
+            {
+                let mut name = row![
+                    text(label.to_owned())
+                        .size(15.0)
+                        .wrapping(text::Wrapping::None)
+                ]
+                .spacing(6.0)
+                .align_y(Alignment::End);
+                if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
+                    name = name.push(
+                        text(subtitle.to_owned())
+                            .size(11.0)
+                            .color(style::fade_color(color::GOLD, 0.7))
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
+                name
+            },
             line,
         ]
         .spacing(gap::S1)

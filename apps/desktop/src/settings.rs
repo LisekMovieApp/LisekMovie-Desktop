@@ -1,7 +1,7 @@
 //! The settings section of the "Settings and about" screen (M6). Every
 //! change is saved at once (`settings.json`, see `lisek_storage::Settings`).
 
-use iced::widget::{Row, button, column, pick_list, row, text, toggler};
+use iced::widget::{Row, button, column, row, text, toggler};
 use iced::{Alignment, Element, Length, Padding};
 
 use lisek_storage::{Quality, RendererChoice, Settings, SubtitleMode, UiLanguage};
@@ -13,8 +13,6 @@ use crate::i18n::{Lang, tr};
 /// A change of one setting.
 #[derive(Debug, Clone)]
 pub enum Change {
-    AudioLanguages(String),
-    SubtitleLanguages(String),
     SubtitleMode(SubtitleMode),
     Quality(Quality),
     HardwareDecoding(bool),
@@ -29,8 +27,6 @@ pub enum Change {
 /// Applies a change. Returns whether it only takes effect after a restart.
 pub fn apply(settings: &mut Settings, change: Change) -> bool {
     match change {
-        Change::AudioLanguages(v) => settings.audio_languages = v,
-        Change::SubtitleLanguages(v) => settings.subtitle_languages = v,
         Change::SubtitleMode(v) => settings.subtitle_mode = v,
         Change::Quality(v) => settings.quality = v,
         Change::HardwareDecoding(v) => settings.hardware_decoding = v,
@@ -45,131 +41,6 @@ pub fn apply(settings: &mut Settings, change: Change) -> bool {
         Change::UiLanguage(v) => settings.ui_language = v,
     }
     false
-}
-
-/// Languages offered in the preference lists: ISO 639-2 code (what the
-/// player matches) and the name in that language.
-const LANGUAGES: [(&str, &str); 14] = [
-    ("pol", "Polski"),
-    ("eng", "English"),
-    ("deu", "Deutsch"),
-    ("fra", "Français"),
-    ("spa", "Español"),
-    ("ita", "Italiano"),
-    ("por", "Português"),
-    ("nld", "Nederlands"),
-    ("ces", "Čeština"),
-    ("ukr", "Українська"),
-    ("rus", "Русский"),
-    ("jpn", "日本語"),
-    ("kor", "한국어"),
-    ("zho", "中文"),
-];
-
-/// An entry of a language list: a code, or none (empty code).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LangChoice {
-    code: String,
-    label: String,
-}
-
-impl std::fmt::Display for LangChoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
-/// First and second choice from lists instead of typed ISO codes. The
-/// setting stays a comma list, so codes after the second are kept.
-fn language_lists<'a>(
-    lang: Lang,
-    title: &'a str,
-    current: &str,
-    change: fn(String) -> Change,
-) -> Element<'a, Change> {
-    let codes: Vec<String> = current
-        .split(',')
-        .map(|c| c.trim().to_ascii_lowercase())
-        .filter(|c| !c.is_empty())
-        .collect();
-    let mut options = vec![LangChoice {
-        code: String::new(),
-        label: tr(lang, "settings.language_none").to_owned(),
-    }];
-    options.extend(LANGUAGES.iter().map(|(code, name)| LangChoice {
-        code: (*code).to_owned(),
-        label: (*name).to_owned(),
-    }));
-    // A code typed in an older version stays visible and selected.
-    for code in codes.iter().take(2) {
-        if !options.iter().any(|o| &o.code == code) {
-            options.push(LangChoice {
-                code: code.clone(),
-                label: code.clone(),
-            });
-        }
-    }
-    let at = |i: usize| codes.get(i).cloned().unwrap_or_default();
-    let selected = |code: String| options.iter().find(|o| o.code == code).cloned();
-    let join = move |first: String, second: String, rest: Vec<String>| {
-        let mut all: Vec<String> = Vec::new();
-        for code in std::iter::once(first)
-            .chain(std::iter::once(second))
-            .chain(rest)
-        {
-            if !code.is_empty() && !all.contains(&code) {
-                all.push(code);
-            }
-        }
-        change(all.join(","))
-    };
-    let rest: Vec<String> = codes.iter().skip(2).cloned().collect();
-    let (first, second) = (at(0), at(1));
-    let first_list = {
-        let (second, rest) = (second.clone(), rest.clone());
-        pick_list(
-            options.clone(),
-            selected(first.clone()),
-            move |c: LangChoice| join(c.code, second.clone(), rest.clone()),
-        )
-    };
-    let second_list = {
-        let (first, rest) = (first.clone(), rest.clone());
-        pick_list(
-            options.clone(),
-            selected(second.clone()),
-            move |c: LangChoice| join(first.clone(), c.code, rest.clone()),
-        )
-    };
-    let small = |key| text(tr(lang, key)).size(font::XS).color(color::TEXT_MUTED);
-    column![
-        label(title),
-        row![
-            column![
-                small("settings.language_first"),
-                first_list
-                    .text_size(font::SM)
-                    .padding(gap::S2)
-                    .width(Length::Fill)
-                    .style(style::pick_list),
-            ]
-            .spacing(gap::S1)
-            .width(Length::Fill),
-            column![
-                small("settings.language_second"),
-                second_list
-                    .text_size(font::SM)
-                    .padding(gap::S2)
-                    .width(Length::Fill)
-                    .style(style::pick_list),
-            ]
-            .spacing(gap::S1)
-            .width(Length::Fill),
-        ]
-        .spacing(gap::S3),
-    ]
-    .spacing(gap::S2)
-    .into()
 }
 
 /// The playback card of the settings screen.
@@ -197,19 +68,9 @@ pub fn playback<'a>(lang: Lang, settings: &'a Settings) -> Element<'a, Change> {
         settings.quality,
         Change::Quality,
     );
+    // Audio and subtitle tracks are picked on the film's page (owner's
+    // call: once is enough); the stored language lists stay as defaults.
     column![
-        language_lists(
-            lang,
-            t("settings.audio_languages"),
-            &settings.audio_languages,
-            Change::AudioLanguages
-        ),
-        language_lists(
-            lang,
-            t("settings.subtitle_languages"),
-            &settings.subtitle_languages,
-            Change::SubtitleLanguages
-        ),
         subtitles,
         quality,
         switch(

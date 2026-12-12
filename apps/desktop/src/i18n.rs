@@ -265,9 +265,6 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "settings.subtitle_languages" => {
             ("Preferowane języki napisów", "Preferred subtitle languages")
         }
-        "settings.language_first" => ("Pierwszy wybór", "First choice"),
-        "settings.language_second" => ("Drugi wybór", "Second choice"),
-        "settings.language_none" => ("Brak", "None"),
         "settings.subtitle" => (
             "Twoje konto, odtwarzanie i aplikacja.",
             "Your account, playback and the app.",
