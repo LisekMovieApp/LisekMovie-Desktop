@@ -324,8 +324,8 @@ mod tests {
     #[test]
     fn scheme_without_port_also_tries_default_port() {
         assert_eq!(
-            strs(ServerAddress::candidates("http://10.0.0.250").unwrap()),
-            ["http://10.0.0.250:8096", "http://10.0.0.250"]
+            strs(ServerAddress::candidates("http://192.168.1.20").unwrap()),
+            ["http://192.168.1.20:8096", "http://192.168.1.20"]
         );
         assert_eq!(
             strs(ServerAddress::candidates("https://movies.example.com/lisek").unwrap()),
@@ -339,8 +339,8 @@ mod tests {
     #[test]
     fn typed_default_port_is_used_exactly() {
         assert_eq!(
-            strs(ServerAddress::candidates("http://10.0.0.250:80").unwrap()),
-            ["http://10.0.0.250"]
+            strs(ServerAddress::candidates("http://192.168.1.20:80").unwrap()),
+            ["http://192.168.1.20"]
         );
         assert_eq!(
             strs(ServerAddress::candidates("nas.local:443").unwrap()),
