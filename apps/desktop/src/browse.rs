@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use iced::widget::{
-    Column, Row, Space, button, column, container, image, operation, row, scrollable, stack, text,
-    text_input, tooltip,
+    Column, Row, Space, button, column, container, image, operation, row, scrollable, sensor,
+    stack, text, text_input, tooltip,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding, Task};
 
@@ -33,6 +33,12 @@ const POSTER_H: f32 = 240.0;
 const WIDE_W: f32 = 280.0;
 const WIDE_H: f32 = 158.0;
 const LIBRARY_PAGE_SIZE: u32 = 60;
+
+/// Card pictures start loading when the card is this close to the visible
+/// part of the page or of its row (about one screen ahead). Cards further
+/// away load only when scrolled to: a home page has ~90 cards, and loading
+/// all of them at once downloaded ~23 MB for the 6 on screen.
+const LOAD_AHEAD: f32 = 800.0;
 const SEARCH_LIMIT: u32 = 20;
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
@@ -162,6 +168,8 @@ pub enum Message {
     CollectionLoaded(String, Box<Result<Collection, ApiError>>),
     SearchLoaded(u64, Box<Result<SearchResults, ApiError>>),
     Image(Loaded),
+    /// A card without its picture came within [`LOAD_AHEAD`] of the screen.
+    ImageWanted(String, Shape),
     // Library controls.
     Sort(LibrarySort),
     Letter(Option<String>),
@@ -454,14 +462,6 @@ impl Browser {
             paths.iter().map(|(p, shape)| (p.as_str(), *shape)),
             Message::Image,
         )
-    }
-
-    fn poster_images(&mut self, items: &[MediaItem]) -> Task<Message> {
-        let paths = items
-            .iter()
-            .map(|i| (i.poster_url.clone(), Shape::Poster))
-            .collect();
-        self.images(paths)
     }
 
     // ---- navigation --------------------------------------------------------
@@ -860,19 +860,8 @@ impl Browser {
                             paths.push((hero.backdrop_url.clone(), Shape::Backdrop));
                             paths.push((hero.logo_url.clone(), Shape::Logo));
                         }
-                        for item in data
-                            .feed
-                            .top10
-                            .iter()
-                            .chain(&data.feed.recently_added)
-                            .chain(&data.feed.recommended)
-                            .chain(&data.feed.popular)
-                        {
-                            paths.push((item.poster_url.clone(), Shape::Poster));
-                        }
-                        for entry in &data.continue_watching {
-                            paths.push((continue_image(entry), Shape::Wide));
-                        }
+                        // Row posters and "Continue watching" stills load as
+                        // their cards come near the screen (`picture`).
                         paths.extend(
                             data.continue_listening
                                 .iter()
@@ -903,9 +892,9 @@ impl Browser {
                 }
                 match *result {
                     Ok(page) => {
-                        let items = page.items.clone();
+                        // Posters load as their cards come near the screen.
                         state.page = Load::Ready(page);
-                        self.poster_images(&items)
+                        Task::none()
                     }
                     Err(e) => {
                         state.page = Load::Failed(error_text(self.lang, &e));
@@ -930,15 +919,9 @@ impl Browser {
                 }
                 match *result {
                     Ok(rows) => {
-                        let items: Vec<MediaItem> = rows
-                            .recent
-                            .iter()
-                            .chain(&rows.recommended)
-                            .chain(&rows.popular)
-                            .cloned()
-                            .collect();
+                        // Posters load as their cards come near the screen.
                         state.rows = Load::Ready(rows);
-                        self.poster_images(&items)
+                        Task::none()
                     }
                     Err(e) => {
                         state.rows = Load::Failed(error_text(self.lang, &e));
@@ -1084,6 +1067,7 @@ impl Browser {
                 self.images.finish(loaded);
                 Task::none()
             }
+            Message::ImageWanted(path, shape) => self.images(vec![(path, shape)]),
             Message::Sort(sort) => self.change_query(|q| {
                 q.sort = sort;
                 q.page = 1;
@@ -1569,12 +1553,29 @@ impl Browser {
                 .height(Length::Fixed(height))
                 .border_radius(6.0)
                 .into(),
-            None => container(widget::icon(Icon::Film, 32.0, color::TEXT_DISABLED))
-                .width(Length::Fixed(width))
-                .height(Length::Fixed(height))
-                .center(Length::Fixed(width))
-                .style(style::container_placeholder)
-                .into(),
+            None => {
+                let placeholder = container(widget::icon(Icon::Film, 32.0, color::TEXT_DISABLED))
+                    .width(Length::Fixed(width))
+                    .height(Length::Fixed(height))
+                    .center(Length::Fixed(width))
+                    .style(style::container_placeholder);
+                if path.is_empty() {
+                    return placeholder.into();
+                }
+                // Not loaded yet: ask for it once the card is near the screen.
+                // Asking again for a loading or failed one is a no-op.
+                let shape = if width < height {
+                    Shape::Poster
+                } else {
+                    Shape::Wide
+                };
+                let wanted = path.to_owned();
+                sensor(placeholder)
+                    .key(wanted.clone())
+                    .anticipate(LOAD_AHEAD)
+                    .on_show(move |_| Message::ImageWanted(wanted.clone(), shape))
+                    .into()
+            }
         }
     }
 

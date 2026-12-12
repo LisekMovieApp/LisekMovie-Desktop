@@ -31,6 +31,15 @@ pub const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Images in memory at most; older ones are dropped (they stay on disk).
 const MAX_IN_MEMORY: usize = 400;
 
+/// Size of the disk cache of all servers together, at most. When it grows
+/// past this, the copies downloaded or revalidated longest ago go first,
+/// down to [`DISK_TRIM_TO`]. 3000 full-size posters alone take 0.6-1.5 GB.
+const DISK_LIMIT: u64 = 500 * 1024 * 1024;
+
+/// Size the disk cache is trimmed down to (some room, so it is not trimmed
+/// again at the next start).
+const DISK_TRIM_TO: u64 = 400 * 1024 * 1024;
+
 /// How an image is shown: the aspect ratio it is cropped to and the largest
 /// size it is kept at (about 1.5x the box, for HiDPI screens).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +201,15 @@ pub struct Images {
 impl Images {
     /// `dir` is the server's cache folder; `None` keeps images in memory only.
     pub fn new(dir: Option<PathBuf>) -> Self {
+        // Trimmed in the background: listing a big cache must not hold up the UI.
+        if let Some(root) = dir.as_deref().and_then(Path::parent).map(Path::to_path_buf) {
+            let spawned = std::thread::Builder::new()
+                .name("image-cache-trim".into())
+                .spawn(move || trim_disk_cache(&root, DISK_LIMIT, DISK_TRIM_TO));
+            if let Err(error) = spawned {
+                tracing::debug!(%error, "cannot start the image cache trim");
+            }
+        }
         Self {
             dir,
             handles: HashMap::new(),
@@ -359,6 +377,52 @@ fn save(file: &Path, bytes: &[u8], meta: &Meta) {
     meta.write(file);
 }
 
+/// Deletes the oldest cached images under `root` (one folder per server)
+/// when they take more than `limit` bytes, until `target` bytes are left.
+/// "Oldest" is the file time, which is set when an image is downloaded or
+/// revalidated, so images still in use are the last to go. Returns the
+/// number of images deleted.
+fn trim_disk_cache(root: &Path, limit: u64, target: u64) -> usize {
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for server in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(server.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "meta") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            total += meta.len();
+            files.push((modified, meta.len(), path));
+        }
+    }
+    if total <= limit {
+        return 0;
+    }
+    files.sort_by_key(|(modified, _, _)| *modified);
+    let mut deleted = 0;
+    for (_, len, path) in files {
+        if total <= target {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            let _ = std::fs::remove_file(path.with_extension("meta"));
+            total = total.saturating_sub(len);
+            deleted += 1;
+        }
+    }
+    tracing::info!(deleted, "image cache trimmed");
+    deleted
+}
+
 /// Marks a revalidated copy as fresh again.
 fn touch(file: &Path) {
     if let Ok(f) = std::fs::File::options().append(true).open(file) {
@@ -405,6 +469,31 @@ mod tests {
         let logo = decode(&png, Shape::Logo).unwrap();
         assert_eq!((logo.width, logo.height), (280, 280));
         assert!(decode(b"not an image", Shape::Poster).is_none());
+    }
+
+    #[test]
+    fn disk_cache_is_trimmed_oldest_first() {
+        let root = std::env::temp_dir().join(format!("lisek-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = root.join("server-a");
+        std::fs::create_dir_all(&server).unwrap();
+        let now = SystemTime::now();
+        for (n, age_days) in [(0u64, 3u64), (1, 1), (2, 2)] {
+            let file = server.join(format!("img{n}"));
+            std::fs::write(&file, vec![0u8; 100]).unwrap();
+            std::fs::write(file.with_extension("meta"), "etag\n\n").unwrap();
+            let f = std::fs::File::options().append(true).open(&file).unwrap();
+            f.set_modified(now - Duration::from_secs(age_days * 86_400))
+                .unwrap();
+        }
+        // Under the limit: nothing goes.
+        assert_eq!(trim_disk_cache(&root, 300, 100), 0);
+        // Over it: the two oldest go (with their .meta), the newest stays.
+        assert_eq!(trim_disk_cache(&root, 250, 100), 2);
+        assert!(!server.join("img0").exists() && !server.join("img0.meta").exists());
+        assert!(!server.join("img2").exists());
+        assert!(server.join("img1").exists() && server.join("img1.meta").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

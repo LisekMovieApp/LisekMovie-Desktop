@@ -95,6 +95,19 @@ which the allocator then kept. Images now go through a queue served by at most
 `DECODE_THREADS` (2) threads in `images.rs`, in request order, so the first rows still show
 first (visible cards were drawn within ~3 s of sign-in with a full cache).
 
+### Loading only cards near the screen, disk cache limit (2026-12-12)
+
+Card pictures (`browse.rs`, `picture`) are requested by a `sensor` around the placeholder,
+once the card comes within `LOAD_AHEAD` (800 px) of the visible part of the page or of its
+row. Home rows, "Continue watching" and the library grid and rows no longer request every
+picture up front. Same test as above, first visit with an empty cache: home page 54 images
+and 12.8 MB downloaded instead of 91 images and 21.6 MB (RSS 183 MB, peak 237 MB); the
+Films library tab 12 posters instead of 120. Scrolling down or along a row loads the rest.
+
+The disk cache of all servers together is kept under 500 MB: when the browser opens a
+server, a background thread deletes the copies downloaded or revalidated longest ago until
+400 MB are left (`images.rs`, `trim_disk_cache`).
+
 ## Package size (Windows x86_64)
 
 | Item | Size |
