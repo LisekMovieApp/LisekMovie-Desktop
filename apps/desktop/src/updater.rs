@@ -516,28 +516,16 @@ fn spawn(program: &Path, args: &[OsString]) {
 /// Windows: a hidden PowerShell waits for this process to end, runs the
 /// installer with a progress window and starts the app again.
 fn run_after_exit_windows(file: &Path, exe: &Path, restart: bool) -> Result<(), String> {
-    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
-    let mut script = format!(
-        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
-         $p = Start-Process msiexec.exe -ArgumentList @('/i', '\"' + {file} + '\"', '/passive', '/norestart') -Wait -PassThru; \
-         Remove-Item -LiteralPath {file} -ErrorAction SilentlyContinue",
-        pid = std::process::id(),
-        file = quote(file),
-    );
-    if restart {
-        script.push_str(&format!(
-            "; if ($p.ExitCode -eq 0) {{ Start-Process -FilePath {} }}",
-            quote(exe)
-        ));
-    }
+    let log = std::env::temp_dir().join("lisekmovie-update.log");
+    let script = msi_script(std::process::id(), file, &log, restart.then_some(exe));
     let mut command = std::process::Command::new("powershell.exe");
     command.args([
         "-NoProfile",
         "-NonInteractive",
         "-WindowStyle",
         "Hidden",
-        "-Command",
-        &script,
+        "-EncodedCommand",
+        &encode_command(&script),
     ]);
     #[cfg(target_os = "windows")]
     {
@@ -549,6 +537,53 @@ fn run_after_exit_windows(file: &Path, exe: &Path, restart: bool) -> Result<(), 
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("powershell: {e}"))
+}
+
+/// `-EncodedCommand` form of a PowerShell script: base64 of its UTF-16LE
+/// text, so no quote in it is touched by command line parsing.
+fn encode_command(script: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The PowerShell script behind [`run_after_exit_windows`]. msiexec gets its
+/// arguments as one string: in a PowerShell array `'a', 'b' + 'c'` the comma
+/// binds first, which once split the quoted path into `" path "` and made
+/// msiexec fail to open the package. The installer writes a verbose log to
+/// `log`. 3010 and 1641 mean installed, reboot pending.
+fn msi_script(pid: u32, file: &Path, log: &Path, start: Option<&Path>) -> String {
+    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    let mut script = format!(
+        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+         $msi = {file}; \
+         $arguments = '/i \"' + $msi + '\" /passive /norestart /l*v \"' + {log} + '\"'; \
+         $p = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru; \
+         Remove-Item -LiteralPath $msi -ErrorAction SilentlyContinue",
+        file = quote(file),
+        log = quote(log),
+    );
+    if let Some(exe) = start {
+        script.push_str(&format!(
+            "; if (@(0, 1641, 3010) -contains $p.ExitCode) {{ Start-Process -FilePath {} }}",
+            quote(exe)
+        ));
+    }
+    script
 }
 
 /// Debian package: `pkexec` asks for the password in a system window, then
@@ -647,6 +682,34 @@ mod tests {
                 "lisekmovie_0.3.0_amd64.deb"
             );
         }
+    }
+
+    #[test]
+    fn msi_arguments_are_one_string() {
+        let script = msi_script(
+            42,
+            Path::new(r"C:\Users\Jan Kowalski\Temp\it's.msi"),
+            Path::new(r"C:\Temp\lisekmovie-update.log"),
+            Some(Path::new(r"C:\Program Files\LisekMovie\lisekmovie.exe")),
+        );
+        assert!(script.starts_with("Wait-Process -Id 42 "));
+        assert!(script.contains(r"$msi = 'C:\Users\Jan Kowalski\Temp\it''s.msi';"));
+        assert!(script.contains("-ArgumentList $arguments "));
+        assert!(!script.contains("@('/i'"));
+        assert!(
+            script
+                .contains(r"Start-Process -FilePath 'C:\Program Files\LisekMovie\lisekmovie.exe'")
+        );
+        let quiet = msi_script(42, Path::new("a.msi"), Path::new("b.log"), None);
+        assert!(!quiet.contains("ExitCode"));
+    }
+
+    #[test]
+    fn encoded_command_is_utf16_base64() {
+        // "ab" in UTF-16LE is 61 00 62 00.
+        assert_eq!(encode_command("ab"), "YQBiAA==");
+        assert_eq!(encode_command("a"), "YQA=");
+        assert_eq!(encode_command("ł"), "QgE=");
     }
 
     #[test]
