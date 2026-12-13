@@ -41,7 +41,8 @@ async fn live_probe() {
     let probe = connect(&live.url, &info())
         .await
         .unwrap_or_else(|e| panic!("test server did not answer: {:?}", e.main_error()));
-    assert_eq!(probe.api_level, ApiLevel::Legacy0);
+    // `1.0.0-beta` is API 0; servers with `/api/system/info` are API 1.
+    assert!(matches!(probe.api_level, ApiLevel::Legacy0 | ApiLevel::V1));
     assert!(!probe.identity.version.is_empty());
     assert!(probe.is_ready(), "server not ready: {probe:?}");
 }
@@ -237,4 +238,30 @@ async fn live_github_releases() {
     .await
     .expect("GitHub release list");
     eprintln!("newer than 0.0.1-a: {newer:?}");
+}
+
+/// Server API 1: the greeting names this app and, if the server has it,
+/// offers sign-in with a code. Older servers answer `None`.
+#[tokio::test]
+async fn live_hello_and_device_code() {
+    let Some(live) = live() else { return };
+    let probe = connect(&live.url, &info()).await.expect("test server");
+    let client = ApiClient::new(probe.identity.address, info()).unwrap();
+    let Some(hello) = client.hello().await.expect("hello") else {
+        eprintln!("server without /api/client/hello (API 0)");
+        return;
+    };
+    assert_eq!(hello.product.as_deref(), Some("lisek-server"));
+    if hello.has_device_code() {
+        let start = client.start_device_code().await.expect("device code");
+        assert_eq!(start.user_code.len(), 9, "ABCD-EFGH");
+        let mut poller = client.clone();
+        assert_eq!(
+            poller
+                .poll_device_code(&start.device_code)
+                .await
+                .expect("poll"),
+            lisek_core::DevicePoll::Pending
+        );
+    }
 }

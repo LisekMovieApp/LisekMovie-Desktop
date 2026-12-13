@@ -94,6 +94,33 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "security.trust" => ("Ufam temu certyfikatowi", "Trust this certificate"),
         "auth.sign_in" => ("Zaloguj się", "Sign in"),
         "auth.signing_in" => ("Logowanie…", "Signing in…"),
+        "auth.sign_in_with_code" => ("Zaloguj kodem", "Sign in with a code"),
+        "auth.code_hint" => (
+            "Na telefonie lub w przeglądarce, gdzie jesteś już zalogowany, otwórz ten adres i wpisz kod:",
+            "On a phone or in a browser where you are already signed in, open this address and enter the code:",
+        ),
+        "auth.code_waiting" => (
+            "Czekam na potwierdzenie… Kod jest ważny 10 minut.",
+            "Waiting for the approval… The code is valid for 10 minutes.",
+        ),
+        "auth.code_open_browser" => ("Otwórz w przeglądarce", "Open in the browser"),
+        "auth.code_denied" => ("Logowanie zostało odrzucone.", "The sign-in was refused."),
+        "auth.code_expired" => (
+            "Kod wygasł. Zaloguj się ponownie.",
+            "The code expired. Sign in again.",
+        ),
+        "auth.code_unsupported" => (
+            "Ten serwer nie obsługuje logowania kodem. Zaktualizuj serwer albo zaloguj się hasłem.",
+            "This server does not support signing in with a code. Update the server or use the password.",
+        ),
+        "error.device_blocked" => (
+            "Administrator zablokował to urządzenie.",
+            "An administrator blocked this device.",
+        ),
+        "error.update_required" => (
+            "Ta wersja aplikacji nie jest już obsługiwana przez serwer. Zaktualizuj aplikację.",
+            "The server no longer supports this version of the app. Update the app.",
+        ),
         "auth.sign_out" => ("Wyloguj", "Sign out"),
         "auth.username" => ("Nazwa użytkownika", "Username"),
         "auth.password" => ("Hasło", "Password"),

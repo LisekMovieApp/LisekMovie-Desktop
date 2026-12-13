@@ -639,3 +639,144 @@ async fn download_ticket_and_resume() {
     assert_eq!(std::fs::read(&part).unwrap(), data);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ---- server API 1 (LisekMovie server, Faza 37) -----------------------------
+
+#[tokio::test]
+async fn every_request_introduces_the_app() {
+    let server = lisek_server().await;
+    let platform = ClientInfo::current_platform();
+    let arch = ClientInfo::current_arch();
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .and(move |req: &wiremock::Request| {
+            let h = |k: &str| req.headers.get(k).and_then(|v| v.to_str().ok()).map(str::to_owned);
+            h("x-lisek-client").as_deref() == Some("LisekMovie Desktop")
+                && h("x-lisek-client-version").as_deref() == Some(lisek_core::VERSION)
+                && h("x-lisek-platform") == Some(platform.clone())
+                && h("x-lisek-arch") == Some(arch.clone())
+                && h("x-lisek-device-id").as_deref() == Some("dev-1")
+                && h("x-lisek-device-name").as_deref() == Some("test-host")
+        })
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "product": "lisek-server",
+            "server_id": "7f0c0000-0000-0000-0000-000000000001",
+            "server_name": "Dom",
+            "version": "1.1.0",
+            "api_version": 1,
+            "features": ["device_code", "refresh_tokens"],
+            "client": {"app": "desktop", "platform": "windows", "status": "update_recommended",
+                       "recommended_version": "9.9.9", "update_url": "https://example.com", "message": null},
+            "something_new": true
+        })))
+        .mount(&server)
+        .await;
+    let hello = client(&server)
+        .hello()
+        .await
+        .unwrap()
+        .expect("API 1 server");
+    assert_eq!(hello.server_name.as_deref(), Some("Dom"));
+    assert_eq!(hello.api_version, Some(1));
+    assert!(hello.has_device_code());
+    assert_eq!(hello.client.status.as_deref(), Some("update_recommended"));
+}
+
+#[tokio::test]
+async fn hello_on_an_old_server_is_none() {
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    assert!(client(&server).hello().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn device_code_pending_then_approved() {
+    use lisek_core::DevicePoll;
+    let server = lisek_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/device/start"))
+        .and(body_partial_json(json!({"client": "LisekMovie Desktop", "device_id": "dev-1"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "device_code": "secret-dc", "user_code": "ACDE-FGHJ",
+            "verification_uri": "http://srv/link", "verification_uri_complete": "http://srv/link?code=ACDE-FGHJ",
+            "expires_in": 600, "interval": 5
+        })))
+        .mount(&server)
+        .await;
+    let mut api = client(&server);
+    let start = api.start_device_code().await.unwrap();
+    assert_eq!(start.user_code, "ACDE-FGHJ");
+    assert!(
+        !format!("{start:?}").contains("secret-dc"),
+        "the device code is never logged"
+    );
+
+    let pending = Mock::given(method("POST"))
+        .and(path("/api/auth/device/token"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(json!({"error_code": "authorization_pending"})),
+        )
+        .up_to_n_times(1)
+        .mount_as_scoped(&server)
+        .await;
+    assert_eq!(
+        api.poll_device_code(&start.device_code).await.unwrap(),
+        DevicePoll::Pending
+    );
+    drop(pending);
+    Mock::given(method("POST"))
+        .and(path("/api/auth/device/token"))
+        .and(body_partial_json(json!({"device_code": "secret-dc"})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"token": "tok-tv", "user": user()})),
+        )
+        .mount(&server)
+        .await;
+    match api.poll_device_code(&start.device_code).await.unwrap() {
+        DevicePoll::Approved(login) => assert_eq!(login.user.username, "alice"),
+        other => panic!("expected approval, got {other:?}"),
+    }
+    assert_eq!(
+        api.token().map(|t| t.expose().to_owned()).as_deref(),
+        Some("tok-tv")
+    );
+}
+
+#[tokio::test]
+async fn device_code_refused_and_expired() {
+    use lisek_core::DevicePoll;
+    for (code, expected) in [
+        ("access_denied", DevicePoll::Denied),
+        ("expired_token", DevicePoll::Expired),
+        ("slow_down", DevicePoll::SlowDown),
+    ] {
+        let server = lisek_server().await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/device/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error_code": code})))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client(&server).poll_device_code("x").await.unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn blocked_device_and_old_app_errors() {
+    let server = lisek_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/login"))
+        .respond_with(ResponseTemplate::new(426).set_body_json(json!({
+            "error_code": "client_update_required", "message": "Update", "update_url": "https://example.com"})))
+        .mount(&server)
+        .await;
+    let error = client(&server).login("alice", "pw").await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::UpdateRequired);
+}

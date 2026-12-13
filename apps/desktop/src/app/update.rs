@@ -363,6 +363,10 @@ impl App {
             }
             Message::SubmitLogin => return self.submit_login(),
             Message::LoggedIn(result) => return self.on_logged_in(*result),
+            Message::StartCodeLogin => return self.start_code_login(),
+            Message::CodeStarted(round, result) => return self.on_code_started(round, *result),
+            Message::CodePolled(round, result) => return self.on_code_polled(round, *result),
+            Message::CancelCodeLogin => self.cancel_code_login(),
             Message::CurrentPasswordChanged(v) => self.edit_password(|f| f.current = v),
             Message::NewPasswordChanged(v) => self.edit_password(|f| f.new = v),
             Message::RepeatPasswordChanged(v) => self.edit_password(|f| f.repeat = v),

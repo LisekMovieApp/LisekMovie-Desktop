@@ -22,7 +22,10 @@ use crate::browse::{
 };
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
-use crate::models::{AvatarResponse, Health, LoginResponse, Me, SessionToken, Status, SystemInfo};
+use crate::models::{
+    AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, LoginResponse, Me,
+    SessionToken, Status, SystemInfo,
+};
 use crate::music::{
     Album, AlbumDetail, Artist, ArtistDetail, Genre, Lyrics, MusicHeartbeat, MusicQuery, Playlist,
     PlaylistDetail, Track,
@@ -162,7 +165,86 @@ impl ApiClient {
         }
     }
 
+    /// `GET /api/client/hello` (server API 1): the server's name, id, API
+    /// version, features and what it thinks of this app's version.
+    /// `Ok(None)` for older servers.
+    pub async fn hello(&self) -> Result<Option<ClientHello>, ApiError> {
+        match self
+            .send::<ClientHello>(self.request(Method::GET, "api/client/hello"))
+            .await
+        {
+            Ok(hello) if hello.product.as_deref() == Some("lisek-server") => Ok(Some(hello)),
+            Ok(_) => Err(ApiError::NotLisekServer),
+            Err(ApiError::Http {
+                status: 404 | 405 | 401,
+                ..
+            })
+            | Err(ApiError::Decode(_)) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
     // ---- authentication --------------------------------------------------
+
+    /// `POST /api/auth/device/start` (server API 1): asks for a short code
+    /// the user approves on another device (`/link` in the web panel).
+    pub async fn start_device_code(&self) -> Result<DeviceCodeStart, ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            client: &'a str,
+            device: &'a str,
+            device_id: &'a str,
+            client_version: &'a str,
+            platform: &'a str,
+            arch: &'a str,
+        }
+        let body = Body {
+            client: &self.info.client,
+            device: &self.info.device,
+            device_id: &self.info.device_id,
+            client_version: &self.info.version,
+            platform: &self.info.platform,
+            arch: &self.info.arch,
+        };
+        self.send(
+            self.request(Method::POST, "api/auth/device/start")
+                .json(&body),
+        )
+        .await
+    }
+
+    /// `POST /api/auth/device/token`: one poll. Call it every
+    /// `interval` seconds (plus 5 after [`DevicePoll::SlowDown`]). On
+    /// [`DevicePoll::Approved`] the client keeps the new token.
+    ///
+    /// Asks for the classic long-lived token (`refresh: false`), which this
+    /// client stores like a password-login token.
+    pub async fn poll_device_code(&mut self, device_code: &str) -> Result<DevicePoll, ApiError> {
+        let body = serde_json::json!({ "device_code": device_code, "refresh": false });
+        let result = self
+            .send::<LoginResponse>(
+                self.request(Method::POST, "api/auth/device/token")
+                    .json(&body),
+            )
+            .await;
+        match result {
+            Ok(login) => {
+                self.token = Some(login.token.clone());
+                Ok(DevicePoll::Approved(Box::new(login)))
+            }
+            Err(ApiError::Http {
+                status: 400,
+                code: Some(code),
+                ..
+            }) => Ok(match code.as_str() {
+                "authorization_pending" => DevicePoll::Pending,
+                "slow_down" => DevicePoll::SlowDown,
+                "access_denied" => DevicePoll::Denied,
+                _ => DevicePoll::Expired,
+            }),
+            Err(other) => Err(other),
+        }
+    }
 
     /// `POST /api/auth/login`. On success the client keeps the new token.
     ///
@@ -179,8 +261,12 @@ impl ApiClient {
             client: &'a str,
             device: &'a str,
             device_id: &'a str,
-            // Ignored by 1.0.0-beta (no deny_unknown_fields), stored by future servers.
+            // Ignored by 1.0.0-beta (no deny_unknown_fields), stored since API 1.
             client_version: &'a str,
+            platform: &'a str,
+            arch: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            os_version: Option<&'a str>,
         }
         let body = Body {
             username: username.trim(),
@@ -189,6 +275,9 @@ impl ApiClient {
             device: &self.info.device,
             device_id: &self.info.device_id,
             client_version: &self.info.version,
+            platform: &self.info.platform,
+            arch: &self.info.arch,
+            os_version: self.info.os_version.as_deref(),
         };
         let response: LoginResponse = self
             .send(self.request(Method::POST, "api/auth/login").json(&body))
@@ -1041,7 +1130,14 @@ pub(crate) fn build_http(
         // Streams last as long as the film; only a stalled read fails.
         None => builder.read_timeout(REQUEST_TIMEOUT),
     };
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in info.headers() {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
     builder
+        .default_headers(headers)
         .user_agent(format!(
             "{}/{}",
             header_safe(&info.client).replace(' ', "-"),
@@ -1062,6 +1158,9 @@ mod tests {
             device: "my \"pc\", home".into(),
             device_id: "abc".into(),
             version: "0.1.0".into(),
+            platform: "windows".into(),
+            arch: "x64".into(),
+            os_version: None,
         };
         let header = authorization(&info, &SessionToken::new("t0k"));
         assert_eq!(

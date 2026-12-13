@@ -3,12 +3,14 @@
 use iced::widget::{column, operation, row, space};
 use iced::{Element, Length, Task};
 
-use lisek_core::{ApiError, ErrorKind, LoginResponse, Me};
+use std::time::Duration;
+
+use lisek_core::{ApiError, DeviceCodeStart, DevicePoll, ErrorKind, LoginResponse, Me};
 use lisek_ui::theme::tokens::space as gap;
 use lisek_ui::widget;
 
-use super::helpers::{api_error_text, error_box};
-use super::{App, CertContext, LoginForm, Message, PasswordForm, Screen};
+use super::helpers::{api_error_text, error_box, sleep};
+use super::{App, CertContext, CodeLogin, LoginForm, Message, PasswordForm, Screen};
 use crate::i18n::tr;
 
 impl App {
@@ -87,8 +89,141 @@ impl App {
             password: String::new(),
             error: None,
             busy: false,
+            code: None,
+            code_round: 0,
         });
         operation::focus_next()
+    }
+
+    // ---- sign in with a code (server API 1, `/link` in the web panel) -----
+
+    pub(super) fn start_code_login(&mut self) -> Task<Message> {
+        let lang = self.lang;
+        let Some(services) = &self.services else {
+            return Task::none();
+        };
+        let Screen::Login(form) = &mut self.screen else {
+            return Task::none();
+        };
+        let client = match services.client(&form.server_id) {
+            Ok(client) => client,
+            Err(e) => {
+                form.error = Some(api_error_text(lang, &e));
+                return Task::none();
+            }
+        };
+        form.code_round = form.code_round.wrapping_add(1);
+        form.busy = true;
+        form.error = None;
+        let round = form.code_round;
+        Task::perform(async move { client.start_device_code().await }, move |r| {
+            Message::CodeStarted(round, Box::new(r))
+        })
+    }
+
+    pub(super) fn on_code_started(
+        &mut self,
+        round: u32,
+        result: Result<DeviceCodeStart, ApiError>,
+    ) -> Task<Message> {
+        let lang = self.lang;
+        let Screen::Login(form) = &mut self.screen else {
+            return Task::none();
+        };
+        if form.code_round != round {
+            return Task::none();
+        }
+        form.busy = false;
+        match result {
+            Ok(start) => {
+                let interval = start.interval.clamp(1, 60);
+                form.code = Some(CodeLogin { start, interval });
+                self.poll_code(round)
+            }
+            // An older server has no device codes.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::BadRequest) => {
+                form.error = Some(tr(lang, "auth.code_unsupported").to_owned());
+                Task::none()
+            }
+            Err(e) => {
+                form.error = Some(api_error_text(lang, &e));
+                Task::none()
+            }
+        }
+    }
+
+    fn poll_code(&self, round: u32) -> Task<Message> {
+        let Screen::Login(form) = &self.screen else {
+            return Task::none();
+        };
+        let (Some(code), Some(services)) = (&form.code, &self.services) else {
+            return Task::none();
+        };
+        let Ok(mut client) = services.client(&form.server_id) else {
+            return Task::none();
+        };
+        let device_code = code.start.device_code.clone();
+        let delay = Duration::from_secs(code.interval);
+        Task::perform(
+            async move {
+                sleep(delay).await;
+                client.poll_device_code(&device_code).await
+            },
+            move |r| Message::CodePolled(round, Box::new(r)),
+        )
+    }
+
+    pub(super) fn on_code_polled(
+        &mut self,
+        round: u32,
+        result: Result<DevicePoll, ApiError>,
+    ) -> Task<Message> {
+        let lang = self.lang;
+        let Screen::Login(form) = &mut self.screen else {
+            return Task::none();
+        };
+        if form.code_round != round || form.code.is_none() {
+            return Task::none();
+        }
+        match result {
+            Ok(DevicePoll::Pending) => self.poll_code(round),
+            Ok(DevicePoll::SlowDown) => {
+                if let Some(code) = &mut form.code {
+                    code.interval = (code.interval + 5).min(60);
+                }
+                self.poll_code(round)
+            }
+            Ok(DevicePoll::Approved(login)) => {
+                form.code = None;
+                form.code_round = form.code_round.wrapping_add(1);
+                self.on_logged_in(Ok(*login))
+            }
+            Ok(DevicePoll::Denied) => {
+                form.code = None;
+                form.error = Some(tr(lang, "auth.code_denied").to_owned());
+                Task::none()
+            }
+            Ok(DevicePoll::Expired) => {
+                form.code = None;
+                form.error = Some(tr(lang, "auth.code_expired").to_owned());
+                Task::none()
+            }
+            // A dropped connection: keep waiting, the code is still valid.
+            Err(e) if e.kind() == ErrorKind::Connection => self.poll_code(round),
+            Err(e) => {
+                form.code = None;
+                form.error = Some(api_error_text(lang, &e));
+                Task::none()
+            }
+        }
+    }
+
+    pub(super) fn cancel_code_login(&mut self) {
+        if let Screen::Login(form) = &mut self.screen {
+            form.code = None;
+            form.busy = false;
+            form.code_round = form.code_round.wrapping_add(1);
+        }
     }
 
     pub(super) fn submit_login(&mut self) -> Task<Message> {
@@ -263,6 +398,9 @@ impl App {
     }
 
     pub(super) fn login_view<'a>(&'a self, form: &'a LoginForm) -> Element<'a, Message> {
+        if let Some(code) = &form.code {
+            return self.code_view(form, code);
+        }
         let mut card = column![
             widget::page_title(self.t("auth.sign_in")),
             widget::muted(self.server_name(&form.server_id)),
@@ -295,12 +433,39 @@ impl App {
         .on_press_maybe((!form.busy).then_some(Message::SubmitLogin));
         card = card.push(
             row![
+                widget::secondary_button(self.t("auth.sign_in_with_code"))
+                    .on_press_maybe((!form.busy).then_some(Message::StartCodeLogin)),
                 space().width(Length::Fill),
                 widget::secondary_button(self.t("common.back")).on_press(Message::OpenServers),
                 submit,
             ]
             .spacing(gap::S2),
         );
+        self.card(card)
+    }
+
+    /// The code to approve on another device, and where.
+    fn code_view<'a>(&'a self, form: &'a LoginForm, code: &'a CodeLogin) -> Element<'a, Message> {
+        let card = column![
+            widget::page_title(self.t("auth.sign_in_with_code")),
+            widget::muted(self.server_name(&form.server_id)),
+            widget::muted(self.t("auth.code_hint")),
+            iced::widget::text(code.start.verification_uri.as_str()).font(widget::semibold()),
+            iced::widget::text(code.start.user_code.as_str())
+                .size(44)
+                .font(widget::semibold()),
+            widget::muted(self.t("auth.code_waiting")),
+            row![
+                space().width(Length::Fill),
+                widget::secondary_button(self.t("common.cancel"))
+                    .on_press(Message::CancelCodeLogin),
+                widget::primary_button(self.t("auth.code_open_browser")).on_press(
+                    Message::OpenUrl(code.start.verification_uri_complete.clone())
+                ),
+            ]
+            .spacing(gap::S2),
+        ]
+        .spacing(gap::S4);
         self.card(card)
     }
 

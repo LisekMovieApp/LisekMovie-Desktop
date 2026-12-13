@@ -76,6 +76,19 @@ struct LoginForm {
     password: String,
     error: Option<String>,
     busy: bool,
+    /// Signing in with a code approved on another device (server API 1).
+    code: Option<CodeLogin>,
+    /// Bumped whenever a code sign-in starts or stops: answers of an older
+    /// one are ignored.
+    code_round: u32,
+}
+
+/// A device code shown while waiting for the approval.
+#[derive(Debug, Clone)]
+struct CodeLogin {
+    start: lisek_core::DeviceCodeStart,
+    /// Seconds between polls (grows by 5 on `slow_down`).
+    interval: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +164,11 @@ pub enum Message {
     PasswordChanged(String),
     SubmitLogin,
     LoggedIn(Box<Result<LoginResponse, ApiError>>),
+    /// Sign in with a code shown here and approved on a phone or in a browser.
+    StartCodeLogin,
+    CodeStarted(u32, Box<Result<lisek_core::DeviceCodeStart, ApiError>>),
+    CodePolled(u32, Box<Result<lisek_core::DevicePoll, ApiError>>),
+    CancelCodeLogin,
     CurrentPasswordChanged(String),
     NewPasswordChanged(String),
     RepeatPasswordChanged(String),

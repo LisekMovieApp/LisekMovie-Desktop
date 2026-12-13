@@ -72,6 +72,10 @@ pub enum ErrorKind {
     PasswordChangeRequired,
     /// The account may not do this.
     Forbidden,
+    /// An administrator blocked this device (server API 1).
+    DeviceBlocked,
+    /// This app version is below the server's minimum (server API 1, `426`).
+    UpdateRequired,
     /// Too many attempts; see [`ApiError::retry_after`].
     RateLimited,
     /// The server is not set up yet or its database is down.
@@ -168,6 +172,8 @@ fn classify(status: u16, code: Option<&str>) -> ErrorKind {
         (401, Some("invalid_credentials")) => ErrorKind::InvalidCredentials,
         (401, _) => ErrorKind::SessionExpired,
         (403, Some("password_change_required")) => ErrorKind::PasswordChangeRequired,
+        (403, Some("device_blocked")) => ErrorKind::DeviceBlocked,
+        (426, _) | (_, Some("client_update_required")) => ErrorKind::UpdateRequired,
         (403, _) => ErrorKind::Forbidden,
         (404, _) => ErrorKind::NotFound,
         (429, _) => ErrorKind::RateLimited,
@@ -245,6 +251,16 @@ mod tests {
         );
         assert_eq!(e.kind(), ErrorKind::RateLimited);
         assert_eq!(e.retry_after(), Some(Duration::from_secs(17)));
+    }
+
+    #[test]
+    fn server_api_1_codes() {
+        let e = ApiError::from_response(403, None, br#"{"error_code":"device_blocked"}"#);
+        assert_eq!(e.kind(), ErrorKind::DeviceBlocked);
+        let e = ApiError::from_response(426, None, br#"{"error_code":"client_update_required"}"#);
+        assert_eq!(e.kind(), ErrorKind::UpdateRequired);
+        let e = ApiError::from_response(401, None, br#"{"error_code":"refresh_token_reused"}"#);
+        assert_eq!(e.kind(), ErrorKind::SessionExpired);
     }
 
     #[test]

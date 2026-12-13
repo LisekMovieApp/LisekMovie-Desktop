@@ -41,7 +41,8 @@ pub use client_info::ClientInfo;
 pub use download::{DownloadEnd, DownloadTicket};
 pub use error::{ApiError, ErrorKind};
 pub use models::{
-    AvatarResponse, Health, LoginResponse, Me, SessionToken, Status, SystemInfo, User,
+    AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, HelloVerdict, LoginResponse,
+    Me, SessionToken, Status, SystemInfo, User,
 };
 pub use music::{
     Album, AlbumDetail, Artist, ArtistDetail, Genre, Lyrics, MusicHeartbeat, MusicQuery, Playlist,

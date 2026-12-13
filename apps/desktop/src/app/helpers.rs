@@ -28,6 +28,8 @@ pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
         ErrorKind::SessionExpired => "auth.session_expired",
         ErrorKind::PasswordChangeRequired => "auth.change_password_required",
         ErrorKind::Forbidden => "error.forbidden",
+        ErrorKind::DeviceBlocked => "error.device_blocked",
+        ErrorKind::UpdateRequired => "error.update_required",
         ErrorKind::RateLimited => {
             let wait = error.retry_after().map(|d| d.as_secs()).unwrap_or(60);
             return format!("{} {wait} s.", tr(lang, "error.rate_limited"));

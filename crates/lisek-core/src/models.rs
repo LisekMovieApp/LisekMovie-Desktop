@@ -116,10 +116,97 @@ impl fmt::Debug for SessionToken {
 /// `POST /api/auth/login` and `POST /api/auth/password` answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginResponse {
-    /// New session token. Valid for 30 days, no refresh.
+    /// New session token. Valid for 30 days (this client does not ask the
+    /// server for refresh tokens).
     pub token: SessionToken,
     /// The account.
     pub user: User,
+}
+
+/// `GET /api/client/hello` (server API 1). Every field is optional so a
+/// newer or partial server still decodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientHello {
+    /// Always `lisek-server`.
+    pub product: Option<String>,
+    /// Stable id of the server installation.
+    pub server_id: Option<String>,
+    /// Admin-chosen display name.
+    pub server_name: Option<String>,
+    /// Server version.
+    pub version: Option<String>,
+    /// API level, bumped on breaking changes.
+    pub api_version: Option<u32>,
+    /// Feature flags (`device_code`, `refresh_tokens`, …).
+    pub features: Vec<String>,
+    /// How the server judges this app's version.
+    pub client: HelloVerdict,
+}
+
+impl ClientHello {
+    /// The server offers sign-in with a code (`/link`).
+    pub fn has_device_code(&self) -> bool {
+        self.features.iter().any(|f| f == "device_code")
+    }
+}
+
+/// This app's version against the administrator's policy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HelloVerdict {
+    /// `ok`, `update_recommended`, `update_required` or `unknown`.
+    pub status: Option<String>,
+    /// Lowest supported version, if the administrator set one.
+    pub min_version: Option<String>,
+    /// Recommended version, if set.
+    pub recommended_version: Option<String>,
+    /// Where to get the update (https).
+    pub update_url: Option<String>,
+    /// The administrator's message, if any.
+    pub message: Option<String>,
+}
+
+/// `POST /api/auth/device/start`: what to show while waiting.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCodeStart {
+    /// Secret the app polls with; never shown.
+    pub device_code: String,
+    /// What the user types, e.g. `ACDE-FGHJ`.
+    pub user_code: String,
+    /// The approval page (`{server}/link`).
+    pub verification_uri: String,
+    /// The approval page with the code filled in (for a QR code).
+    pub verification_uri_complete: String,
+    /// Seconds until the code expires.
+    pub expires_in: u64,
+    /// Seconds between polls.
+    pub interval: u64,
+}
+
+impl fmt::Debug for DeviceCodeStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceCodeStart")
+            .field("user_code", &self.user_code)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One poll of a device code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevicePoll {
+    /// Not decided yet: poll again after `interval`.
+    Pending,
+    /// Polled too fast: wait 5 s longer from now on.
+    SlowDown,
+    /// The user refused.
+    Denied,
+    /// The code expired or was used: start again.
+    Expired,
+    /// Approved: signed in.
+    Approved(Box<LoginResponse>),
 }
 
 #[cfg(test)]
