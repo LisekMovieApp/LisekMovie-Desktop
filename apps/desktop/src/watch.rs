@@ -539,7 +539,9 @@ impl Watch {
         }
     }
 
-    pub fn subscription(&self) -> Subscription<Message> {
+    /// `minimized`: the window is minimized, so the controls need no timer;
+    /// only a next-episode countdown keeps it.
+    pub fn subscription(&self, minimized: bool) -> Subscription<Message> {
         let mut subs = vec![
             Subscription::run_with(
                 PLAYER_SERIAL.load(std::sync::atomic::Ordering::SeqCst),
@@ -551,7 +553,9 @@ impl Watch {
             subs.push(iced::time::every(self.heartbeat).map(|_| Message::Heartbeat));
         }
         // Hides the controls and drives the next-episode countdown.
-        subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        if !minimized || self.next_deadline.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        }
         Subscription::batch(subs)
     }
 

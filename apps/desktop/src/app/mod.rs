@@ -186,6 +186,10 @@ pub enum Message {
     WindowReady(u64),
     Key(keyboard::Event),
     Resized(Size),
+    /// The window gained (`true`) or lost focus.
+    Focus(window::Id, bool),
+    /// Whether the window is minimized, asked when it loses focus.
+    Minimized(bool),
     /// The user closed the window.
     CloseRequested(window::Id),
     CloseWindow(window::Id),
@@ -232,6 +236,8 @@ pub struct App {
     width: f32,
     /// Window height in logical pixels.
     height: f32,
+    /// The window is minimized: timers that only change what is drawn stop.
+    minimized: bool,
     /// Result of the last update check (about screen).
     update: Option<UpdateState>,
     /// How this copy is installed (decides how updates are applied).
@@ -323,6 +329,7 @@ impl App {
             player: None,
             width: 1280.0,
             height: 800.0,
+            minimized: false,
             update: None,
             install,
             auto_check: check_updates,
@@ -372,6 +379,11 @@ impl App {
             keyboard::listen().map(Message::Key),
             window::resize_events().map(|(_, size)| Message::Resized(size)),
             window::close_requests().map(Message::CloseRequested),
+            iced::event::listen_with(|event, _, id| match event {
+                iced::Event::Window(window::Event::Focused) => Some(Message::Focus(id, true)),
+                iced::Event::Window(window::Event::Unfocused) => Some(Message::Focus(id, false)),
+                _ => None,
+            }),
         ];
         // Only once connected: the stream takes the receiver that
         // `attach` leaves, so it must not start before it.
@@ -379,9 +391,12 @@ impl App {
             subs.push(crate::media::subscription().map(Message::Media));
         }
         if let Screen::Watch(watch) = &self.screen {
-            subs.push(watch.subscription().map(Message::Watch));
+            subs.push(watch.subscription(self.minimized).map(Message::Watch));
         }
-        if let Screen::Browse(browser) = &self.screen {
+        // The hero's slideshow stops while nobody can see it.
+        if let Screen::Browse(browser) = &self.screen
+            && !self.minimized
+        {
             subs.push(browser.subscription().map(Message::Browse));
         }
         if let Some(audio) = &self.audio {

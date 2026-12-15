@@ -430,6 +430,8 @@ impl App {
             },
             Message::Key(_) => {}
             Message::Resized(size) => {
+                // Windows reports a minimized window as 0 x 0.
+                self.minimized = size.width <= 0.0 || size.height <= 0.0;
                 self.width = size.width;
                 self.height = size.height;
                 if let Screen::Watch(watch) = &mut self.screen {
@@ -439,6 +441,17 @@ impl App {
                     browser.width = size.width;
                     browser.height = size.height;
                 }
+            }
+            Message::Focus(_, true) => self.minimized = false,
+            Message::Focus(id, false) => {
+                return window::is_minimized(id)
+                    .map(|minimized| Message::Minimized(minimized.unwrap_or(false)));
+            }
+            Message::Minimized(minimized) => {
+                if minimized != self.minimized {
+                    tracing::debug!(minimized, "window state");
+                }
+                self.minimized = minimized;
             }
             Message::CloseRequested(id) => {
                 // Downloads stop; their part files go on at the next start.
