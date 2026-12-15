@@ -11,7 +11,7 @@ CPU. The renderer is chosen at start-up:
 
 | Setting | Effect |
 |---|---|
-| default | wgpu, falls back to tiny-skia if it cannot start (no GPU driver, VM, RDP) |
+| default ("automatic") | wgpu, falls back to tiny-skia if it cannot start (no GPU driver, VM, RDP); since 0.4.2 tiny-skia first on Linux without a DRM render node (or with `LIBGL_ALWAYS_SOFTWARE`) and on machines with 4 GB of RAM or less |
 | `--renderer gpu` or `LISEK_RENDERER=gpu` | wgpu, falls back to tiny-skia |
 | `--renderer software` or `LISEK_RENDERER=software` | tiny-skia, falls back to wgpu |
 | `ICED_BACKEND=...` (only when neither of the above is set) | passed to Iced unchanged |
@@ -65,7 +65,8 @@ old CPU): memory and scroll smoothness of both renderers on the home page.
 - Posters, stills, backdrops and logos are decoded, cropped to the shape they are shown in
   and scaled down on a worker thread (`apps/desktop/src/images.rs`). The UI thread never
   decodes a JPEG, and memory holds display-sized RGBA only (poster 260x390, still 440x248,
-  backdrop up to 1920x800). At most 400 images stay in memory; the originals are cached on
+  backdrop up to 1920x800). At most 160 MiB of decoded pixels stay in memory (since 0.4.2;
+  before, 400 images of any size), oldest loaded first out; the originals are cached on
   disk per server and revalidated with `If-None-Match` after 7 days.
 - Cropping in the loader is also a workaround: iced_tiny_skia 0.14.1 draws a raster image
   over its whole computed bounds and ignores both `crop` and the clip of its container, so a
@@ -119,6 +120,23 @@ The home page (4 requests), the library rows (3) and the item page extras (3) ar
 requested at the same time instead of one after another, so each waits for its slowest
 request, not for the sum. The gain was not measured; it grows with the latency to the server.
 
+## Idle and minimized window (0.4.2, 2026-12-15)
+
+Cloud machine (4 vCPU, no GPU, Xvfb with openbox, llvmpipe), release builds, home page of
+`perf_mock.py` (3000 films, posters 1000x1500, backdrops 3840x1600) after sign-in. CPU is
+the app's user + system time over the interval.
+
+| Build | Renderer | Home RSS | Window shown, 30 s | Minimized, 45 s |
+|---|---|---|---|---|
+| 0.4.2 before | default (wgpu on llvmpipe) | 372 MB | 920 ms | 820 ms |
+| 0.4.2 before | software | 228 MB | 540 ms | 320 ms |
+| 0.4.2 | automatic (software: no GPU) | 231 MB | 470 ms | 10 ms |
+
+- A minimized window no longer rotates the hero (every 9 s) and the video player drops
+  its 500 ms tick (a next-episode countdown keeps it). Minimized is the 0 x 0 size on
+  Windows, elsewhere `window::is_minimized` asked when the window loses focus.
+- The CPU while shown is the hero rotating every 9 s; with it paused the app is idle.
+
 ## Package size (Windows x86_64)
 
 | Item | Size |
@@ -136,6 +154,9 @@ request, not for the sum. The gain was not measured; it grows with the latency t
   (`tools/mock_server.py`), no audio device: about 43 % of one CPU core for the whole
   app, 200 MB resident (the 50 MB test file sits fully in mpv's demuxer cache, which is
   capped at 150 MB ahead and 50 MB behind). Debug build: about 150 %.
+- Since 0.4.2 the demuxer cache follows physical memory: 150 + 50 MiB above 8 GiB,
+  96 + 32 MiB with 4-8 GiB, 64 + 16 MiB with 4 GiB or less. Music and audiobooks use
+  24 + 8 MiB (`CacheSize` in `crates/lisek-player/src/mpv.rs`).
 - The wgpu renderer also plays correctly (checked on Mesa llvmpipe, a software GPU, so its
   CPU figure says nothing about real GPUs).
 - Not measured yet: 1080p/4K files, the wgpu renderer on a real GPU, hardware decoding,
