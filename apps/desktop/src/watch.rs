@@ -19,7 +19,7 @@ use iced::{
 use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, ProgressAck};
 use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse, StreamProxy};
 use lisek_core::{TrickplayManifest, TrickplayTile};
-use lisek_player::mpv::{MpvOptions, MpvPlayer};
+use lisek_player::mpv::{CacheSize, MpvOptions, MpvPlayer};
 use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
 use lisek_player::{PlaybackState, Player, PlayerError, PlayerEvent, PlayerStatus, TrackKind};
 use lisek_storage::Quality;
@@ -283,6 +283,7 @@ fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
         hardware_decoding: settings.hardware_decoding,
+        cache: CacheSize::for_video(crate::system::total_memory()),
         preferences: settings.mpv_options(),
         ..MpvOptions::default()
     };

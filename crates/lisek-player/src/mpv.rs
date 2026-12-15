@@ -47,6 +47,8 @@ pub struct MpvOptions {
     /// Hardware decoding (`hwdec=auto-copy-safe`, frames copied back for the
     /// software renderer).
     pub hardware_decoding: bool,
+    /// Size of the demuxer cache (read-ahead and seek-back buffer).
+    pub cache: CacheSize,
     /// Extra mpv options, applied last (e.g. `ao=null` in tests).
     pub extra: Vec<(String, String)>,
     /// User preferences (`alang`, `slang`, ...). Applied after `extra`; one
@@ -60,8 +62,54 @@ impl Default for MpvOptions {
             user_agent: format!("LisekMovie-Desktop/{}", env!("CARGO_PKG_VERSION")),
             video: true,
             hardware_decoding: true,
+            cache: CacheSize::LARGE,
             extra: Vec::new(),
             preferences: Vec::new(),
+        }
+    }
+}
+
+/// Demuxer cache limits, in MiB: how much mpv reads ahead
+/// (`demuxer-max-bytes`) and keeps behind the playing position for seeking
+/// back (`demuxer-max-back-bytes`). mpv allocates it as it fills, so these
+/// are the peak a long stream reaches, not what every stream takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheSize {
+    pub ahead_mib: u32,
+    pub back_mib: u32,
+}
+
+impl CacheSize {
+    /// Video on a machine with more than 8 GiB of memory.
+    pub const LARGE: Self = Self {
+        ahead_mib: 150,
+        back_mib: 50,
+    };
+    /// Video with 4-8 GiB.
+    pub const MEDIUM: Self = Self {
+        ahead_mib: 96,
+        back_mib: 32,
+    };
+    /// Video with 4 GiB or less: ~1 minute of a 10 Mbit/s 1080p stream.
+    pub const SMALL: Self = Self {
+        ahead_mib: 64,
+        back_mib: 16,
+    };
+    /// Music and audiobooks: minutes of even a lossless track.
+    pub const AUDIO: Self = Self {
+        ahead_mib: 24,
+        back_mib: 8,
+    };
+
+    /// The video cache for a machine with `memory` bytes of RAM (`None`:
+    /// unknown, the large cache).
+    pub fn for_video(memory: Option<u64>) -> Self {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        match memory {
+            // "4 GiB" machines report a little less (memory kept by firmware).
+            Some(bytes) if bytes <= 4 * GIB + GIB / 2 => Self::SMALL,
+            Some(bytes) if bytes <= 8 * GIB + GIB / 2 => Self::MEDIUM,
+            _ => Self::LARGE,
         }
     }
 }
@@ -274,13 +322,19 @@ impl MpvPlayer {
             ("sub-auto", "no"),
             ("audio-display", "no"),
             ("cache", "yes"),
-            ("demuxer-max-bytes", "150MiB"),
-            ("demuxer-max-back-bytes", "50MiB"),
             ("network-timeout", "30"),
         ];
         for (name, value) in base {
             core.set_option(name, value)?;
         }
+        core.set_option(
+            "demuxer-max-bytes",
+            &format!("{}MiB", options.cache.ahead_mib),
+        )?;
+        core.set_option(
+            "demuxer-max-back-bytes",
+            &format!("{}MiB", options.cache.back_mib),
+        )?;
         // Script switches: they exist only when libmpv was built with a
         // scripting backend (Lua for osc/ytdl). Without one there are no
         // scripts to turn off.
@@ -972,6 +1026,24 @@ fn render_loop(core: &Core, context: RenderContext, shared: &VideoShared, notify
     }
     // SAFETY: no render call is in progress; freeing stops further callbacks.
     unsafe { (core.api.render_context_free)(context) };
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::CacheSize;
+
+    #[test]
+    fn video_cache_follows_memory() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(CacheSize::for_video(None), CacheSize::LARGE);
+        assert_eq!(CacheSize::for_video(Some(2 * GIB)), CacheSize::SMALL);
+        assert_eq!(
+            CacheSize::for_video(Some(4 * GIB - (200 << 20))),
+            CacheSize::SMALL
+        );
+        assert_eq!(CacheSize::for_video(Some(8 * GIB)), CacheSize::MEDIUM);
+        assert_eq!(CacheSize::for_video(Some(16 * GIB)), CacheSize::LARGE);
+    }
 }
 
 #[cfg(test)]

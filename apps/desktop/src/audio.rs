@@ -19,7 +19,7 @@ use iced::{Alignment, ContentFit, Element, Length, Padding, Subscription, Task};
 
 use lisek_core::music::MUSIC_HEARTBEAT_SECONDS;
 use lisek_core::{ApiClient, ApiError, Lyrics, MusicHeartbeat, StreamProxy, Track};
-use lisek_player::mpv::{MpvOptions, MpvPlayer};
+use lisek_player::mpv::{CacheSize, MpvOptions, MpvPlayer};
 use lisek_player::{PlaybackState, Player, PlayerError, PlayerEvent, PlayerStatus};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
@@ -747,6 +747,7 @@ pub(crate) fn create_player(
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
         video: false,
+        cache: CacheSize::AUDIO,
         preferences: vec![(
             "volume".to_owned(),
             format!("{:.0}", volume.clamp(0.0, 100.0)),
