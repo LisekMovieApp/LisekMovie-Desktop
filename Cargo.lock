@@ -2673,6 +2673,8 @@ dependencies = [
  "flate2",
  "iced",
  "image",
+ "libc",
+ "libloading 0.9.1",
  "lisek-core",
  "lisek-player",
  "lisek-storage",
@@ -2686,6 +2688,7 @@ dependencies = [
  "tar",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
  "winresource",
  "zip",
 ]

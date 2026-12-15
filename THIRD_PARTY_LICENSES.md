@@ -49,6 +49,17 @@ sources and versions are pinned in `scripts/libmpv-unix-pins.json` and listed in
 `SOURCES.json` inside each archive: FFmpeg, dav1d, FreeType, FriBidi, HarfBuzz, libass,
 libplacebo and mpv, under the licenses in the table above. Shipped in packages from M6.
 
+## Keyboard libraries (Linux packages, `lib/`)
+
+| Library | File | License | Source |
+|---|---|---|---|
+| libxkbcommon, libxkbcommon-x11 | `libxkbcommon.so.0`, `libxkbcommon-x11.so.0` | MIT | <https://github.com/xkbcommon/libxkbcommon> |
+| libxcb-xkb (part of libxcb) | `libxcb-xkb.so.1` | MIT (X11) | <https://gitlab.freedesktop.org/xorg/lib/libxcb> |
+
+Unmodified binaries from the Ubuntu 20.04 packages `libxkbcommon0`, `libxkbcommon-x11-0` and
+`libxcb-xkb1`; their copyright files ship next to them (`lib/*.copyright`). They are loaded
+only when the system has no copy of its own (`scripts/package-linux.sh`).
+
 ## Khronos Vulkan loader (Windows packages, `vulkan/vulkan-1.dll`)
 
 - Project: <https://github.com/KhronosGroup/Vulkan-Loader>

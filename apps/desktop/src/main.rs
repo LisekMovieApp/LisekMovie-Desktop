@@ -16,6 +16,8 @@ mod music;
 mod reader;
 mod services;
 mod settings;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod system_libs;
 mod updater;
 mod watch;
 
@@ -45,6 +47,16 @@ fn main() -> iced::Result {
     }
     if options.check_player {
         return check_player();
+    }
+    if options.check_libraries {
+        return check_libraries();
+    }
+
+    // winit panics when a keyboard library is missing; say what is missing.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Err(message) = keyboard_libraries() {
+        eprintln!("{message}");
+        std::process::exit(1);
     }
 
     let result = app::run(options.launch);
@@ -89,6 +101,18 @@ fn select_renderer(cli: Option<&str>) {
 fn saved_renderer() -> Option<&'static str> {
     let dir = services::config_dir().ok()?;
     lisek_storage::Settings::load(&dir).renderer.as_arg()
+}
+
+/// Loads the keyboard libraries the window needs (Linux), logging the ones
+/// taken from the package's `lib/` folder.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn keyboard_libraries() -> Result<(), String> {
+    for (name, source) in system_libs::load_keyboard_libraries()? {
+        if let system_libs::Source::Bundled(path) = source {
+            tracing::info!(%name, path = %path.display(), "bundled library loaded");
+        }
+    }
+    Ok(())
 }
 
 /// Checks that start-up work (assets, theme, storage paths) succeeds without
@@ -137,12 +161,36 @@ fn check_player() -> iced::Result {
     }
 }
 
+/// Loads the libraries the window needs and says where each came from, without
+/// opening a window. Used by CI on the Linux packages.
+fn check_libraries() -> iced::Result {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    match system_libs::load_keyboard_libraries() {
+        Ok(loaded) => {
+            for (name, source) in loaded {
+                match source {
+                    system_libs::Source::System => println!("{name}: system"),
+                    system_libs::Source::Bundled(path) => {
+                        println!("{name}: bundled ({})", path.display());
+                    }
+                }
+            }
+        }
+        Err(message) => {
+            println!("{message}");
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+
 /// Command-line options. Kept tiny on purpose; no argument-parser dependency.
 #[derive(Debug, Default)]
 struct Options {
     version: bool,
     smoke_test: bool,
     check_player: bool,
+    check_libraries: bool,
     renderer: Option<String>,
     launch: app::Launch,
 }
@@ -156,6 +204,7 @@ impl Options {
                 "--version" | "-V" => options.version = true,
                 "--smoke-test" => options.smoke_test = true,
                 "--check-player" => options.check_player = true,
+                "--check-libraries" => options.check_libraries = true,
                 "--exit-after-ms" => {
                     options.launch.exit_after = args
                         .next()

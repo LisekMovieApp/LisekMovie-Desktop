@@ -335,6 +335,9 @@ jobs:
           # The bundled player must load from the package layout.
           tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP"/lisekmovie-*/lisekmovie --check-player
+          # So must the keyboard libraries the window needs (this container
+          # has none of its own, so the bundled copies are used).
+          "$RUNNER_TEMP"/lisekmovie-*/lisekmovie --check-libraries
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: scripts/package-macos.sh ${{ matrix.target }} ${{ matrix.arch }}

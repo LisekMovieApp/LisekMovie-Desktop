@@ -40,5 +40,16 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 # Player: "ends at" in local time.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Bundled keyboard libraries for the window (src/system_libs.rs).
+libloading = "0.9"
+
+# Physical memory (src/system.rs): sizes the player cache, picks the renderer.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

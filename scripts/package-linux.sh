@@ -8,11 +8,19 @@
 # from scripts/fetch-libmpv-unix.sh) in lib/ next to the executable, where the
 # player looks first, so nothing has to be installed by the user.
 #
+# lib/ also carries the keyboard libraries winit opens for the window
+# (libxkbcommon, libxkbcommon-x11, libxcb-xkb; MIT). Many desktops lack
+# libxkbcommon-x11; the app loads these copies only when the system has none
+# (apps/desktop/src/system_libs.rs). They come from the build distro's
+# packages (Ubuntu 20.04 in CI, so glibc 2.31), fetched with `apt-get download`.
+#
 # Usage: scripts/package-linux.sh <rust-target> <arch>
 #   arch: x86_64 | aarch64
 #   APPIMAGETOOL=/path/to/appimagetool   (else the AppImage is skipped)
 #   NO_LIBMPV=1   package without libmpv (local tests only; playback then
 #                 needs a system libmpv)
+#   KEYBOARD_LIBS_DIR=/dir   take the keyboard libraries from this folder
+#                 instead of downloading the distro packages
 set -euo pipefail
 
 target="$1"
@@ -31,7 +39,32 @@ if [ "${NO_LIBMPV:-}" != 1 ] && [ ! -f "$mpv" ]; then
 fi
 mkdir -p "$dist"
 
-# Fills a folder laid out as <dir>/lisekmovie, <dir>/lib/libmpv.so.2, licences.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# ---- keyboard libraries ----------------------------------------------------------
+keyboard_libs="libxkbcommon.so.0 libxcb-xkb.so.1 libxkbcommon-x11.so.0"
+keyboard_dir="${KEYBOARD_LIBS_DIR:-}"
+if [ -z "$keyboard_dir" ]; then
+  keyboard_dir="$work/keyboard"
+  mkdir -p "$keyboard_dir/debs" "$keyboard_dir/root"
+  (cd "$keyboard_dir/debs" && apt-get download libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1)
+  for deb in "$keyboard_dir"/debs/*.deb; do dpkg-deb -x "$deb" "$keyboard_dir/root"; done
+  for lib in $keyboard_libs; do
+    found="$(find "$keyboard_dir/root" -name "$lib" | head -1)"
+    [ -n "$found" ] || { echo "missing $lib in the downloaded packages" >&2; exit 1; }
+    cp -L "$found" "$keyboard_dir/$lib"
+  done
+  for pkg in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do
+    cp "$keyboard_dir/root/usr/share/doc/$pkg/copyright" "$keyboard_dir/$pkg.copyright"
+  done
+fi
+for lib in $keyboard_libs; do
+  [ -f "$keyboard_dir/$lib" ] || { echo "missing $keyboard_dir/$lib" >&2; exit 1; }
+done
+
+# Fills a folder laid out as <dir>/lisekmovie, <dir>/lib/libmpv.so.2, the
+# keyboard libraries, licences.
 stage_app() {
   local dir="$1"
   mkdir -p "$dir/lib"
@@ -40,12 +73,15 @@ stage_app() {
   if [ -f "$mpv" ]; then
     install -m644 "$mpv" "$dir/lib/libmpv.so.2"
   fi
+  for lib in $keyboard_libs; do
+    install -m644 "$keyboard_dir/$lib" "$dir/lib/$lib"
+  done
+  for copyright in "$keyboard_dir"/*.copyright; do
+    [ -f "$copyright" ] && install -m644 "$copyright" "$dir/lib/"
+  done
   install -m644 "$root/LICENSE" "$dir/LICENSE"
   install -m644 "$root/THIRD_PARTY_LICENSES.md" "$dir/THIRD_PARTY_LICENSES.md"
 }
-
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 
 # ---- portable tar.gz -----------------------------------------------------------
 name="lisekmovie-$version-linux-$arch"
@@ -79,7 +115,7 @@ Section: video
 Priority: optional
 Architecture: $debarch
 Installed-Size: $size
-Depends: libc6 (>= 2.31), libasound2 | libasound2t64, libfontconfig1, libxkbcommon0
+Depends: libc6 (>= 2.31), libasound2 | libasound2t64, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0
 Recommends: libpulse0, libvulkan1, libgl1
 Maintainer: LisekMovie <noreply@lisekmovie.app>
 Homepage: https://github.com/LisekMovieApp/lisekmovie-desktop
