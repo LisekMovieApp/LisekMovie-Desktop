@@ -73,7 +73,8 @@ impl UiLanguage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RendererChoice {
-    /// GPU with software fallback.
+    /// GPU with software fallback; software first on machines without a
+    /// GPU or with little memory (decided by the app at start).
     #[default]
     Auto,
     Gpu,

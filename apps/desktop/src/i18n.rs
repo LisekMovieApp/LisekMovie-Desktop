@@ -323,8 +323,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "settings.renderer_gpu" => ("GPU", "GPU"),
         "settings.renderer_software" => ("Programowy", "Software"),
         "settings.renderer_hint" => (
-            "Programowy zużywa mniej pamięci, GPU płynniej przewija. Zmiana działa po ponownym uruchomieniu.",
-            "Software uses less memory, GPU scrolls more smoothly. Applies after a restart.",
+            "Programowy zużywa mniej pamięci, GPU płynniej przewija. Automatyczny wybiera programowy, gdy komputer nie ma GPU albo ma do 4 GB RAM. Zmiana działa po ponownym uruchomieniu.",
+            "Software uses less memory, GPU scrolls more smoothly. Automatic picks software when the computer has no GPU or 4 GB of RAM or less. Applies after a restart.",
         ),
         "settings.check_updates" => (
             "Sprawdzaj aktualizacje przy starcie",
