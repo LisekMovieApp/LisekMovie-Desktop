@@ -16,7 +16,7 @@
 //! past its bounds and ignores `crop`, so every image handed to it already
 //! has the aspect ratio of its box.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -32,8 +32,11 @@ pub const FRESH_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// it may be asked for again.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// Images in memory at most; older ones are dropped (they stay on disk).
-const MAX_IN_MEMORY: usize = 400;
+/// Decoded pixels kept in memory at most, in bytes; the images loaded
+/// longest ago are dropped first (they stay on disk). Counted in bytes, not
+/// images: a backdrop (1920x800) takes as much as 15 posters (260x390).
+/// 160 MiB holds about 400 posters, the count this limit replaced.
+const MEMORY_LIMIT: usize = 160 * 1024 * 1024;
 
 /// Size of the disk cache of all servers together, at most. When it grows
 /// past this, the copies downloaded or revalidated longest ago go first,
@@ -85,6 +88,13 @@ pub struct Picture {
     pub width: u32,
     #[allow(dead_code)]
     pub height: u32,
+}
+
+impl Picture {
+    /// Memory its RGBA pixels take.
+    fn bytes(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
 }
 
 /// Decodes, crops (centred) and scales down. `None` if the bytes are not an
@@ -221,7 +231,11 @@ pub struct Loaded {
 pub struct Images {
     dir: Option<PathBuf>,
     handles: HashMap<String, Picture>,
-    order: Vec<String>,
+    /// Loaded paths, oldest first.
+    order: VecDeque<String>,
+    /// Pixel bytes of all `handles` together.
+    bytes: usize,
+    limit: usize,
     pending: HashSet<String>,
     failed: HashMap<String, (Failure, Instant)>,
 }
@@ -241,7 +255,9 @@ impl Images {
         Self {
             dir,
             handles: HashMap::new(),
-            order: Vec::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            limit: MEMORY_LIMIT,
             pending: HashSet::new(),
             failed: HashMap::new(),
         }
@@ -296,13 +312,22 @@ impl Images {
     pub fn finish(&mut self, loaded: Loaded) {
         self.pending.remove(&loaded.path);
         match loaded.picture {
-            Ok(handle) => {
-                if self.handles.len() >= MAX_IN_MEMORY && !self.order.is_empty() {
-                    let oldest = self.order.remove(0);
-                    self.handles.remove(&oldest);
+            Ok(picture) => {
+                self.bytes += picture.bytes();
+                if let Some(old) = self.handles.insert(loaded.path.clone(), picture) {
+                    self.bytes -= old.bytes();
+                    self.order.retain(|path| *path != loaded.path);
                 }
-                self.order.push(loaded.path.clone());
-                self.handles.insert(loaded.path, handle);
+                self.order.push_back(loaded.path);
+                // The newest image always stays, even if it alone is over.
+                while self.bytes > self.limit && self.order.len() > 1 {
+                    let Some(oldest) = self.order.pop_front() else {
+                        break;
+                    };
+                    if let Some(old) = self.handles.remove(&oldest) {
+                        self.bytes -= old.bytes();
+                    }
+                }
             }
             Err(failure) => {
                 self.failed.insert(loaded.path, (failure, Instant::now()));
@@ -553,6 +578,43 @@ mod tests {
         assert_eq!(fail("/a", Failure::Temporary, soon), (true, false));
         assert_eq!(fail("/a", Failure::Temporary, RETRY_AFTER), (false, true));
         assert_eq!(fail("/b", Failure::Permanent, RETRY_AFTER), (true, false));
+    }
+
+    #[test]
+    fn memory_limit_counts_bytes() {
+        let picture = |width, height| Picture {
+            handle: Handle::from_rgba(width, height, vec![0; (width * height * 4) as usize]),
+            width,
+            height,
+        };
+        let load = |images: &mut Images, path: &str, width, height| {
+            images.finish(Loaded {
+                path: path.into(),
+                picture: Ok(picture(width, height)),
+            });
+        };
+        let mut images = Images::new(None);
+        // Room for three 10x10 images.
+        images.limit = 3 * 400;
+        for path in ["/a", "/b", "/c"] {
+            load(&mut images, path, 10, 10);
+        }
+        assert_eq!(images.bytes, 1200);
+        // A fourth drops the oldest.
+        load(&mut images, "/d", 10, 10);
+        assert!(images.get("/a").is_none() && images.get("/b").is_some());
+        // One twice as big drops two.
+        load(&mut images, "/e", 20, 10);
+        assert!(images.get("/b").is_none() && images.get("/c").is_none());
+        assert!(images.get("/d").is_some() && images.get("/e").is_some());
+        assert_eq!(images.bytes, 1200);
+        // Reloading a path replaces it instead of counting it twice.
+        load(&mut images, "/d", 10, 10);
+        assert_eq!((images.bytes, images.order.len()), (1200, 2));
+        // One bigger than the whole limit still stays, alone.
+        load(&mut images, "/huge", 40, 40);
+        assert_eq!(images.order, ["/huge"]);
+        assert_eq!(images.bytes, 6400);
     }
 
     #[test]
