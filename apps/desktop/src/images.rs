@@ -67,6 +67,15 @@ pub enum Shape {
 pub const BACKDROP_ASPECT: f32 = 2.4;
 
 impl Shape {
+    /// The width of the server's copy to ask for (`?w=`): the kept size;
+    /// `None` for backdrops, shown nearly full screen (the original).
+    fn copy_width(self) -> Option<u32> {
+        match self {
+            Shape::Backdrop => None,
+            other => Some(other.target().1),
+        }
+    }
+
     /// (aspect ratio, maximum width, maximum height).
     fn target(self) -> (Option<f32>, u32, u32) {
         match self {
@@ -390,7 +399,7 @@ impl Meta {
 }
 
 async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBuf>) -> Loaded {
-    let picture = match fetch(&client, source(&path), file.as_deref()).await {
+    let picture = match fetch(&client, source(&path), shape.copy_width(), file.as_deref()).await {
         Ok(bytes) => decode_off_thread(bytes, shape)
             .await
             .ok_or(Failure::Permanent),
@@ -400,7 +409,12 @@ async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBu
 }
 
 /// The image bytes: from the disk cache, revalidated, or downloaded.
-async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Result<Vec<u8>, Failure> {
+async fn fetch(
+    client: &ApiClient,
+    path: &str,
+    width: Option<u32>,
+    file: Option<&Path>,
+) -> Result<Vec<u8>, Failure> {
     let cached = file.and_then(|f| {
         let age = std::fs::metadata(f)
             .and_then(|m| m.modified())
@@ -415,10 +429,25 @@ async fn fetch(client: &ApiClient, path: &str, file: Option<&Path>) -> Result<Ve
         return Ok(bytes);
     }
     let meta = cached.map(|(f, _)| Meta::read(f)).unwrap_or_default();
-    match client
-        .image(path, meta.etag.as_deref(), meta.last_modified.as_deref())
-        .await
-    {
+    // A server with picture copies (Faza 41) sends one near the shown size.
+    let response = match width {
+        Some(width) => {
+            client
+                .image_sized(
+                    path,
+                    width,
+                    meta.etag.as_deref(),
+                    meta.last_modified.as_deref(),
+                )
+                .await
+        }
+        None => {
+            client
+                .image(path, meta.etag.as_deref(), meta.last_modified.as_deref())
+                .await
+        }
+    };
+    match response {
         Ok(ImageResponse::Fresh {
             bytes,
             etag,
@@ -654,5 +683,18 @@ mod tests {
         meta.write(&file);
         assert_eq!(Meta::read(&file), meta);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copies_are_asked_for_at_the_kept_size_backdrops_whole() {
+        assert_eq!(Shape::Poster.copy_width(), Some(260));
+        assert_eq!(Shape::Square.copy_width(), Some(360));
+        assert_eq!(Shape::Backdrop.copy_width(), None);
+        // With the server's steps: a 342 px poster copy, the backdrop as it is.
+        let steps = [342, 500, 780, 1280];
+        assert_eq!(
+            lisek_core::client::sized_path("/api/media/1/poster", 260, &steps),
+            "/api/media/1/poster?w=342"
+        );
     }
 }

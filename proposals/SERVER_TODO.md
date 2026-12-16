@@ -71,8 +71,12 @@ wide. Measured on the desktop client (`docs/PERF.md`): the first visit to the ho
 downloads 12.8 MB for about 54 images. Smaller files also cost less to decode on phones and
 TVs.
 
-Until then: clients download the originals and scale them down themselves. The desktop
-client keeps the originals in a disk cache and decodes at most two at a time.
+Done in the server (Faza 41): `image_variants` in `features` and the widths in
+`image_variants` of `/api/client/hello`; steps 342, 500, 780 and 1280; WebP when the
+client accepts it. The desktop client asks for copies in `images.rs`
+(`ApiClient::image_sized`); backdrops still come whole. Older servers: the originals, as
+before. The server also compresses JSON for clients that send `Accept-Encoding`
+(`http_compression`); reqwest here has the `gzip` and `brotli` features.
 
 ## P2-1. Accept and store `client_version` at login
 

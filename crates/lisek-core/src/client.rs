@@ -52,6 +52,10 @@ pub struct ApiClient {
     address: ServerAddress,
     info: Arc<ClientInfo>,
     token: Option<SessionToken>,
+    /// Widths the server makes smaller copies of pictures in
+    /// (`image_variants` in `/api/client/hello`, server Faza 41); learned
+    /// on the first picture, empty for older servers.
+    image_steps: Arc<std::sync::OnceLock<Vec<u32>>>,
 }
 
 impl fmt::Debug for ApiClient {
@@ -93,6 +97,7 @@ impl ApiClient {
             address,
             info: Arc::new(info),
             token: None,
+            image_steps: Arc::new(std::sync::OnceLock::new()),
         })
     }
 
@@ -521,6 +526,38 @@ impl ApiClient {
         }
         let params = form(&[("q", query), ("limit", &limit.clamp(1, 50).to_string())]);
         self.get_json(&format!("api/search?{params}")).await
+    }
+
+    /// The widths the server makes picture copies in (asked once).
+    pub async fn image_steps(&self) -> Vec<u32> {
+        if let Some(steps) = self.image_steps.get() {
+            return steps.clone();
+        }
+        match self.hello().await {
+            Ok(hello) => {
+                let steps = hello
+                    .filter(|h| h.features.iter().any(|f| f == "image_variants"))
+                    .map(|h| h.image_variants)
+                    .unwrap_or_default();
+                self.image_steps.get_or_init(|| steps).clone()
+            }
+            // Asked again next time (the server may be restarting).
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Like [`Self::image`], but asks for a copy at least `width` pixels
+    /// wide (`?w=`) when the server makes them; the original otherwise.
+    pub async fn image_sized(
+        &self,
+        path: &str,
+        width: u32,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<ImageResponse, ApiError> {
+        let steps = self.image_steps().await;
+        self.image(&sized_path(path, width, &steps), etag, last_modified)
+            .await
     }
 
     /// Fetches an image by its server-relative path (`poster_url` and
@@ -1110,6 +1147,19 @@ fn header_safe(value: &str) -> String {
         .collect()
 }
 
+/// `path` with `w=<step>`: the smallest of the server's `steps` at least
+/// `width` wide; unchanged when the server makes no copies or `width` is
+/// past the largest step (the original is better then).
+pub fn sized_path(path: &str, width: u32, steps: &[u32]) -> String {
+    match steps.iter().copied().filter(|s| *s >= width).min() {
+        Some(step) if !path.is_empty() => {
+            let separator = if path.contains('?') { '&' } else { '?' };
+            format!("{path}{separator}w={step}")
+        }
+        _ => path.to_owned(),
+    }
+}
+
 pub(crate) fn build_http(
     info: &ClientInfo,
     provider: Arc<rustls::crypto::CryptoProvider>,
@@ -1196,5 +1246,31 @@ mod tests {
         let text = format!("{client:?}");
         assert!(!text.contains("very-secret"));
         assert!(text.contains("signed_in: true"));
+    }
+
+    #[test]
+    fn picture_copies_are_asked_for_by_step() {
+        let steps = [342, 500, 780, 1280];
+        assert_eq!(
+            sized_path("/api/media/1/poster", 260, &steps),
+            "/api/media/1/poster?w=342"
+        );
+        assert_eq!(
+            sized_path("/api/media/1/poster", 500, &steps),
+            "/api/media/1/poster?w=500"
+        );
+        assert_eq!(
+            sized_path("/api/users/1/avatar?v=2", 100, &steps),
+            "/api/users/1/avatar?v=2&w=342"
+        );
+        assert_eq!(
+            sized_path("/api/media/1/backdrop", 1920, &steps),
+            "/api/media/1/backdrop"
+        );
+        assert_eq!(
+            sized_path("/api/media/1/poster", 260, &[]),
+            "/api/media/1/poster",
+            "older servers: the original"
+        );
     }
 }

@@ -140,6 +140,8 @@ pub struct ClientHello {
     pub api_version: Option<u32>,
     /// Feature flags (`device_code`, `refresh_tokens`, …).
     pub features: Vec<String>,
+    /// Widths of picture copies (`?w=`), with the `image_variants` feature.
+    pub image_variants: Vec<u32>,
     /// How the server judges this app's version.
     pub client: HelloVerdict,
 }
