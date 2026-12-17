@@ -1,0 +1,36 @@
+name: Sync release notes
+
+# Run by hand (Actions > Sync release notes > Run workflow) after editing
+# docs/releases/vX.Y.Z.md: copies each file into the body of the GitHub release
+# with the same tag. Files without a release are skipped; assets are not touched.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Only this tag (for example v0.4.2); empty = all"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Copy notes into releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.tag }}
+        run: |
+          for f in docs/releases/v*.md; do
+            tag="$(basename "$f" .md)"
+            if [ -n "$ONLY" ] && [ "$tag" != "$ONLY" ]; then continue; fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release edit "$tag" --notes-file "$f"
+              echo "updated $tag"
+            else
+              echo "no release for $tag, skipped"
+            fi
+          done
