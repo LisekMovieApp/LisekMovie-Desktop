@@ -209,6 +209,8 @@ pub enum Message {
     RestartForUpdate,
     HideUpdateBar,
     OpenUrl(String),
+    /// Open the server's page that approves a sign-in code.
+    OpenCodeLink(String),
     /// The account's language was saved on the server.
     LanguageSaved(Box<Result<Me, ApiError>>),
     /// Choose a picture for the account's avatar.

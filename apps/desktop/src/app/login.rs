@@ -459,14 +459,31 @@ impl App {
                 space().width(Length::Fill),
                 widget::secondary_button(self.t("common.cancel"))
                     .on_press(Message::CancelCodeLogin),
-                widget::primary_button(self.t("auth.code_open_browser")).on_press(
-                    Message::OpenUrl(code.start.verification_uri_complete.clone())
+                widget::primary_button(self.t("auth.code_open_browser")).on_press_maybe(
+                    self.code_link(&form.server_id, code)
+                        .map(Message::OpenCodeLink)
                 ),
             ]
             .spacing(gap::S2),
         ]
         .spacing(gap::S4);
         self.card(card)
+    }
+
+    /// The approval page with the code filled in, on the address this app
+    /// uses for the server. The server's own `verification_uri_complete` is
+    /// built from the request's Host header, so it is used only when the
+    /// server is not saved, and only with http or https.
+    fn code_link(&self, server_id: &str, code: &CodeLogin) -> Option<String> {
+        let saved = self.services.as_ref().and_then(|s| s.store.get(server_id));
+        if let Some(server) = saved {
+            let mut url = server.address.join("link");
+            url.query_pairs_mut()
+                .append_pair("code", &code.start.user_code);
+            return Some(url.to_string());
+        }
+        let link = &code.start.verification_uri_complete;
+        (link.starts_with("https://") || link.starts_with("http://")).then(|| link.clone())
     }
 
     pub(super) fn password_view<'a>(&'a self, form: &'a PasswordForm) -> Element<'a, Message> {
