@@ -8,6 +8,7 @@
 mod helpers;
 mod login;
 mod playback;
+mod report;
 mod servers;
 mod settings;
 mod update;
@@ -220,6 +221,8 @@ pub enum Message {
     AvatarSaved(Box<Result<Option<String>, ApiError>>),
     RemoveAvatar,
     AvatarRemoved(Box<Result<(), ApiError>>),
+    /// The "Report a problem" form in Settings.
+    Report(report::ReportMessage),
 }
 
 /// Root application state.
@@ -264,6 +267,8 @@ pub struct App {
     profile: ProfileState,
     /// Offline downloads of films and episodes.
     downloads: crate::downloads::Downloads,
+    /// "Report a problem" in Settings.
+    report: report::ReportState,
 }
 
 /// The account part of the settings screen.
@@ -344,6 +349,7 @@ impl App {
             media: crate::media::MediaKeys::default(),
             profile: ProfileState::default(),
             downloads: crate::downloads::Downloads::load(crate::downloads::default_root()),
+            report: report::ReportState::default(),
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),

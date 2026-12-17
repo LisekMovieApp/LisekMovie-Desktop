@@ -56,6 +56,9 @@ pub struct ApiClient {
     /// (`image_variants` in `/api/client/hello`, server Faza 41); learned
     /// on the first picture, empty for older servers.
     image_steps: Arc<std::sync::OnceLock<Vec<u32>>>,
+    /// Feature flags of `/api/client/hello`, learned once (empty for
+    /// older servers).
+    features: Arc<std::sync::OnceLock<Vec<String>>>,
 }
 
 impl fmt::Debug for ApiClient {
@@ -98,6 +101,7 @@ impl ApiClient {
             info: Arc::new(info),
             token: None,
             image_steps: Arc::new(std::sync::OnceLock::new()),
+            features: Arc::new(std::sync::OnceLock::new()),
         })
     }
 
@@ -533,17 +537,53 @@ impl ApiClient {
         if let Some(steps) = self.image_steps.get() {
             return steps.clone();
         }
-        match self.hello().await {
-            Ok(hello) => {
-                let steps = hello
-                    .filter(|h| h.features.iter().any(|f| f == "image_variants"))
-                    .map(|h| h.image_variants)
-                    .unwrap_or_default();
-                self.image_steps.get_or_init(|| steps).clone()
-            }
-            // Asked again next time (the server may be restarting).
-            Err(_) => Vec::new(),
+        self.learn_hello().await;
+        self.image_steps.get().cloned().unwrap_or_default()
+    }
+
+    /// The server's feature flags from `/api/client/hello` (asked once;
+    /// empty for servers without it).
+    pub async fn features(&self) -> Vec<String> {
+        if let Some(features) = self.features.get() {
+            return features.clone();
         }
+        self.learn_hello().await;
+        self.features.get().cloned().unwrap_or_default()
+    }
+
+    /// Asks `/api/client/hello` and keeps the parts used later. A failed
+    /// request is asked again next time (the server may be restarting).
+    async fn learn_hello(&self) {
+        if let Ok(hello) = self.hello().await {
+            let features = hello
+                .as_ref()
+                .map(|h| h.features.clone())
+                .unwrap_or_default();
+            let steps = hello
+                .filter(|h| h.features.iter().any(|f| f == "image_variants"))
+                .map(|h| h.image_variants)
+                .unwrap_or_default();
+            let _ = self.image_steps.set(steps);
+            let _ = self.features.set(features);
+        }
+    }
+
+    /// `POST /api/reports` (feature `bug_reports`): sends a bug report with
+    /// an optional picture. Clean the log with
+    /// [`crate::reports::redact_log`] first.
+    pub async fn send_bug_report(
+        &self,
+        report: &crate::reports::BugReport,
+        screenshot: Option<&crate::reports::Screenshot>,
+    ) -> Result<crate::reports::ReportCreated, ApiError> {
+        let (content_type, body) = crate::reports::multipart_body(report, screenshot)
+            .map_err(|e| ApiError::Decode(e.to_string()))?;
+        self.send(
+            self.authed(Method::POST, "api/reports")?
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(body),
+        )
+        .await
     }
 
     /// Like [`Self::image`], but asks for a copy at least `width` pixels

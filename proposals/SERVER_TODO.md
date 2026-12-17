@@ -150,3 +150,10 @@ sliding renewal (extend `expires_at` on activity) or a refresh endpoint. The cli
 
 Document the `ServerEvent` JSON (`ready`, `library_changed`, `scan_progress`) as schemas,
 so non-web clients don't need to read server code.
+
+## P1-6. Bug reports from the apps (`POST /api/reports`)
+
+Full proposal: [`BUG_REPORTS.md`](BUG_REPORTS.md). A signed-in user sends a description, a
+category, an optional picture and the end of the app's log; administrators read the reports
+in the web admin panel. The clients show "Report a problem" in Settings only when
+`bug_reports` is in `features` of `/api/client/hello`.

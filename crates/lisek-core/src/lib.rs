@@ -18,6 +18,7 @@ pub mod models;
 pub mod music;
 pub mod playback;
 pub mod reader;
+pub mod reports;
 pub mod secrets;
 pub mod server;
 pub mod stream_proxy;
@@ -52,6 +53,7 @@ pub use playback::{
     AudioTrack, ClientCapabilities, NextEpisode, PlaybackMode, PlaybackProgress, ProgressAck,
     ProgressEvent, StartRequest, StartResponse, SubtitleTrack, TrickplayManifest, TrickplayTile,
 };
+pub use reports::{BugReport, ReportCategory, ReportCreated, Screenshot};
 pub use secrets::{SecretError, SecretStore};
 pub use server::{
     ApiLevel, Attempt, ConnectError, ServerIdentity, ServerProbe, connect, probe, probe_pinned,

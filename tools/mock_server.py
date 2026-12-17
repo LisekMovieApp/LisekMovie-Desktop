@@ -26,6 +26,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TOKEN = "mock-token"
 # Avatar picture (bytes) and the account language; changed by the client.
 PROFILE = {"avatar": None, "avatar_v": 0, "ui_language": "pl"}
+# Bug reports received (POST /api/reports); MOCK_NO_REPORTS=1 hides the feature.
+REPORTS = []
 TICKET = "mock-ticket"
 USER = {
     "id": "11111111-1111-1111-1111-111111111111",
@@ -225,6 +227,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"status": "ok", "service": "lisek-server", "version": "mock"})
         if path == "/api/status":
             return self.send_json({"setup_required": False, "database_connected": True})
+        if path == "/api/client/hello":
+            features = ["password_login"]
+            if os.environ.get("MOCK_NO_REPORTS") != "1":
+                features.append("bug_reports")
+            return self.send_json({"product": "lisek-server", "server_id": "mock-server", "server_name": "Mock",
+                                   "version": "mock", "api_version": 1, "features": features,
+                                   "image_variants": [], "client": {"status": "ok"}})
+        if path == "/api/mock/reports":
+            return self.send_json(REPORTS)
         if path == "/api/system/info":
             return self.send_json({"server_id": "mock-server", "server_name": "Mock", "product": "lisekmovie", "api_version": 1})
         if path.startswith("/img/"):
@@ -331,6 +342,58 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(length) if length else b""
 
+    def bug_report(self):
+        """POST /api/reports: multipart with a JSON `report` and an optional `screenshot`."""
+        if os.environ.get("MOCK_NO_REPORTS") == "1":
+            return self.error(404, "not_found")
+        ctype = self.headers.get("Content-Type") or ""
+        m = re.search(r"boundary=([^;]+)", ctype)
+        if not ctype.startswith("multipart/form-data") or not m:
+            return self.error(400, "bad_report")
+        data = self.raw_body()
+        if len(data) > 6 * 1024 * 1024:
+            return self.error(413, "payload_too_large")
+        parts = {}
+        for chunk in data.split(b"--" + m.group(1).strip('"').encode())[1:]:
+            if chunk.startswith(b"--"):
+                break
+            head, _, body = chunk.lstrip(b"\r\n").partition(b"\r\n\r\n")
+            name = re.search(rb'name="([^"]+)"', head)
+            ptype = re.search(rb"Content-Type: *([^\r\n]+)", head, re.I)
+            if name:
+                parts[name.group(1).decode()] = (ptype.group(1).decode() if ptype else "", body[:-2] if body.endswith(b"\r\n") else body)
+        try:
+            report = json.loads(parts["report"][1])
+        except (KeyError, ValueError):
+            return self.error(400, "bad_report")
+        description = (report.get("description") or "").strip()
+        if not description:
+            return self.error(400, "description_required")
+        if len(description) > 5000:
+            return self.error(400, "description_too_long")
+        if len([r for r in REPORTS if time.time() - r["_t"] < 3600]) >= 5:
+            return self.error(429, "rate_limited")
+        shot = parts.get("screenshot")
+        if shot and shot[0] not in ("image/png", "image/jpeg", "image/webp"):
+            return self.error(415, "unsupported_image")
+        rid = str(uuid.uuid4())
+        entry = {"id": rid, "_t": time.time(), **report, "log_bytes": len(report.get("log") or ""), "log_tail": (report.get("log") or "")[-400:],
+                 "screenshot": {"type": shot[0], "bytes": len(shot[1])} if shot else None,
+                 "headers": {k: v for k, v in self.headers.items() if k.lower().startswith("x-lisek")}}
+        entry.pop("log", None)
+        REPORTS.append(entry)
+        sys.stderr.write(f"mock: bug report {json.dumps(entry, ensure_ascii=False)}\n")
+        log = report.get("log") or ""
+        for secret in (TOKEN, "Bearer " + TOKEN):
+            if secret in log:
+                sys.stderr.write("mock: WARNING report log contains the session token\n")
+        self.send_response(201)
+        body = json.dumps({"id": rid, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode()
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         path = self.path.partition("?")[0]
         if path == "/api/auth/login":
@@ -347,6 +410,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"url": f"/api/media/{item}/download?ticket={TICKET}",
                                    "file_name": f"{item}.mkv", "size_bytes": os.path.getsize(self.video),
                                    "expires_in": 3600})
+        if path == "/api/reports":
+            return self.bug_report()
         if path == "/api/users/me/avatar":
             data = self.raw_body()
             sys.stderr.write(f"mock: avatar upload {len(data)} bytes {self.headers.get('Content-Type')}\n")

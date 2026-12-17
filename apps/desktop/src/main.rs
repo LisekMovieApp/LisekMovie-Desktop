@@ -11,6 +11,7 @@ mod browse;
 mod downloads;
 mod i18n;
 mod images;
+mod log_buffer;
 mod media;
 mod music;
 mod reader;
@@ -41,6 +42,8 @@ fn main() -> iced::Result {
             EnvFilter::try_from_env("LISEK_LOG")
                 .unwrap_or_else(|_| EnvFilter::new("warn,lisekmovie=info")),
         )
+        // Also kept in memory for bug reports (`log_buffer`).
+        .with_writer(log_buffer::Tee)
         .init();
     if let Some(reason) = renderer {
         tracing::info!("software renderer chosen: {reason}");

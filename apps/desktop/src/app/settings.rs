@@ -79,6 +79,12 @@ impl App {
             Some((Icon::Settings, self.t("settings.app"))),
             app,
         ));
+        if let Some(report) = self.report_view() {
+            page = page.push(settings_card(
+                Some((Icon::Alert, self.t("report.title"))),
+                report,
+            ));
+        }
         page = page.push(settings_card(
             Some((Icon::Info, self.t("nav.about"))),
             about,

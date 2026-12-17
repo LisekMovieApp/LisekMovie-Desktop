@@ -183,6 +183,30 @@ pub fn input(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
+/// Multi-line form input, styled like [`input`].
+pub fn editor(
+    theme: &Theme,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::Style {
+    use iced::widget::text_editor::Status as S;
+    let line = input(
+        theme,
+        match status {
+            S::Active => text_input::Status::Active,
+            S::Hovered => text_input::Status::Hovered,
+            S::Focused { is_hovered } => text_input::Status::Focused { is_hovered },
+            S::Disabled => text_input::Status::Disabled,
+        },
+    );
+    iced::widget::text_editor::Style {
+        background: line.background,
+        border: line.border,
+        placeholder: line.placeholder,
+        value: line.value,
+        selection: line.selection,
+    }
+}
+
 /// Tints a monochrome SVG icon with the given colour.
 pub fn svg_tint(tint: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_theme, _status| svg::Style { color: Some(tint) }

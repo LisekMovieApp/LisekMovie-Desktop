@@ -68,9 +68,11 @@ impl App {
                 if let Screen::Browse(browser) = previous {
                     self.stashed = Some(browser);
                 }
+                let report = self.ask_report_feature();
                 if self.player.is_none() {
-                    return probe_player();
+                    return Task::batch([probe_player(), report]);
                 }
+                return report;
             }
             Message::OpenDownloads => {
                 let previous = std::mem::replace(&mut self.screen, Screen::Downloads);
@@ -201,6 +203,7 @@ impl App {
                     Message::AvatarRemoved(Box::new(r))
                 });
             }
+            Message::Report(message) => return self.on_report(message),
             Message::AvatarRemoved(result) => {
                 self.profile.busy = false;
                 match *result {
