@@ -134,7 +134,7 @@ impl Browser {
         let height = self.hero_height();
         let title: Element<'a, Message> = match self.images.get(&item.logo_url) {
             Some(picture) => {
-                let (w, h) = fit_box(picture.width, picture.height, 520.0, 144.0);
+                let (w, h) = fit_box(picture.width, picture.height, 489.6, 144.0);
                 image(picture.handle.clone())
                     .content_fit(ContentFit::Fill)
                     .width(Length::Fixed(w))
@@ -167,7 +167,7 @@ impl Browser {
         if let Some(overview) = item.overview.as_deref().filter(|o| !o.is_empty()) {
             info = info.push(
                 container(
-                    text(clip_text(overview, 230))
+                    text(clip_text(overview, 204))
                         .size(17.0)
                         .line_height(1.6)
                         .color(color::TEXT_PRIMARY),
@@ -233,7 +233,7 @@ impl Browser {
                 .padding(Padding::ZERO.top((height / 2.0).round())),
             )
             .push(
-                container(container(info).max_width(672))
+                container(container(info).max_width(576))
                     .padding(Padding::ZERO.left(gap::S12).bottom(lift))
                     .height(Length::Fill)
                     .align_bottom(Length::Fill),
@@ -377,7 +377,7 @@ impl Browser {
             );
         }
         if let Some(duration) = entry.duration_seconds {
-            let left = ((duration - entry.position_seconds).max(0.0) / 60.0).ceil() as i64;
+            let left = super::widgets::minutes_left(duration, entry.position_seconds);
             sub.push(
                 self.t("home.minutes_left")
                     .replace("{minutes}", &left.to_string()),
@@ -390,7 +390,11 @@ impl Browser {
             caption,
             None,
             Some(entry.progress().unwrap_or(0.0)),
-            Message::OpenItem(entry.id.clone()),
+            Message::Play(crate::watch::PlayRequest {
+                item_id: entry.id.clone(),
+                title: entry.title.clone(),
+                ..Default::default()
+            }),
         )
     }
 }

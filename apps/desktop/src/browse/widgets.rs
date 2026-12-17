@@ -25,14 +25,13 @@ pub(super) fn to_top() -> Task<Message> {
     operation::snap_to(PAGE_SCROLL, operation::RelativeOffset::START)
 }
 
-/// Image for a "Continue watching" card: an episode still or a backdrop.
+/// Image for a "Continue watching" card: use the same backdrop as web entryAsItem.
 pub(super) fn continue_image(entry: &WatchState) -> String {
-    let kind = if entry.item_type == "episode" {
-        "thumb"
-    } else {
-        "backdrop"
-    };
-    format!("/api/media/{}/{kind}", entry.id)
+    format!("/api/media/{}/backdrop", entry.id)
+}
+
+pub(super) fn minutes_left(duration: f64, position: f64) -> i64 {
+    ((duration - position) / 60.0).round().max(1.0) as i64
 }
 
 /// Centres a block in a column of at most `max` pixels (web
@@ -170,7 +169,7 @@ pub(super) fn hero_button<'a>(
         .spacing(gap::S2)
         .align_y(Alignment::Center),
     )
-    .padding(Padding::from([gap::S3, gap::S8]))
+    .padding(Padding::from([14.0, gap::S8]))
     .style(style)
 }
 

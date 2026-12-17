@@ -13,13 +13,21 @@ fn runtime_and_clipping() {
 }
 
 #[test]
+fn remaining_minutes_match_web() {
+    use super::widgets::minutes_left;
+    assert_eq!(minutes_left(150.0, 1.0), 2);
+    assert_eq!(minutes_left(151.0, 1.0), 3);
+    assert_eq!(minutes_left(10.0, 12.0), 1);
+}
+
+#[test]
 fn continue_images() {
     let mut entry = WatchState {
         id: "abc".into(),
         item_type: "episode".into(),
         ..Default::default()
     };
-    assert_eq!(continue_image(&entry), "/api/media/abc/thumb");
+    assert_eq!(continue_image(&entry), "/api/media/abc/backdrop");
     entry.item_type = "movie".into();
     assert_eq!(continue_image(&entry), "/api/media/abc/backdrop");
 }
