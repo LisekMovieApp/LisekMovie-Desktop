@@ -59,6 +59,8 @@ pub struct ApiClient {
     /// Feature flags of `/api/client/hello`, learned once (empty for
     /// older servers).
     features: Arc<std::sync::OnceLock<Vec<String>>>,
+    /// Share a cold capability lookup across concurrent poster requests.
+    hello_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl fmt::Debug for ApiClient {
@@ -102,6 +104,7 @@ impl ApiClient {
             token: None,
             image_steps: Arc::new(std::sync::OnceLock::new()),
             features: Arc::new(std::sync::OnceLock::new()),
+            hello_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -554,6 +557,15 @@ impl ApiClient {
     /// Asks `/api/client/hello` and keeps the parts used later. A failed
     /// request is asked again next time (the server may be restarting).
     async fn learn_hello(&self) {
+        let Ok(_guard) = self.hello_gate.try_lock() else {
+            // Share failure too: don't queue a timeout per waiting image.
+            // An independent later request may try again.
+            drop(self.hello_gate.lock().await);
+            return;
+        };
+        if self.features.get().is_some() {
+            return;
+        }
         if let Ok(hello) = self.hello().await {
             let features = hello
                 .as_ref()

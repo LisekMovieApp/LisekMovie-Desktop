@@ -117,7 +117,13 @@ fn decode(bytes: &[u8], shape: Shape) -> Option<Picture> {
     let cropped = match aspect {
         Some(aspect) => {
             let (x, y, cw, ch) = crop_box(w, h, aspect);
-            decoded.crop_imm(x, y, cw, ch)
+            // A correctly sized server variant already has the desired
+            // aspect ratio. crop_imm would copy the entire decoded image.
+            if (cw, ch) == (w, h) {
+                decoded
+            } else {
+                decoded.crop_imm(x, y, cw, ch)
+            }
         }
         None => decoded,
     };
@@ -183,7 +189,9 @@ fn decode_queue() -> &'static std::sync::mpsc::Sender<DecodeJob> {
                         let Ok(Ok((bytes, shape, done))) = job else {
                             return;
                         };
-                        let _ = done.send(decode(&bytes, shape));
+                        if !done.is_canceled() {
+                            let _ = done.send(decode(&bytes, shape));
+                        }
                     }
                 });
             if let Err(error) = spawned {

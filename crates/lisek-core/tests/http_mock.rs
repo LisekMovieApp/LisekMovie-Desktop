@@ -683,6 +683,32 @@ async fn every_request_introduces_the_app() {
 }
 
 #[tokio::test]
+async fn simultaneous_cards_and_features_share_one_hello() {
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(40))
+                .set_body_json(json!({
+                    "product": "lisek-server",
+                    "features": ["image_variants"],
+                    "image_variants": [320, 640]
+                })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = client(&server);
+    let other = api.clone();
+    let (a, b, flags) = tokio::join!(api.image_steps(), other.image_steps(), api.features());
+    assert_eq!(a, vec![320, 640]);
+    assert_eq!(a, b);
+    assert_eq!(flags, vec!["image_variants"]);
+    assert_eq!(api.image_steps().await, a);
+}
+
+#[tokio::test]
 async fn hello_on_an_old_server_is_none() {
     let server = lisek_server().await;
     Mock::given(method("GET"))

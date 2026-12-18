@@ -953,6 +953,21 @@ fn fit_frame(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
+/// mpv's rgb0 leaves the fourth byte undefined. Working on full groups of
+/// pixels lets LLVM combine the masks into vector operations without any
+/// alignment requirement or architecture-specific unsafe code.
+fn make_opaque(pixels: &mut [u8]) {
+    let (blocks, tail) = pixels.as_chunks_mut::<64>();
+    for block in blocks {
+        for pixel in block.as_chunks_mut::<4>().0 {
+            *pixel = (u32::from_le_bytes(*pixel) | 0xff00_0000).to_le_bytes();
+        }
+    }
+    for pixel in tail.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+}
+
 fn render_loop(core: &Core, context: RenderContext, shared: &VideoShared, notify: &Notify) {
     let context = context.0;
     let format = CString::new("rgb0").expect("static");
@@ -1008,10 +1023,7 @@ fn render_loop(core: &Core, context: RenderContext, shared: &VideoShared, notify
             tracing::debug!(code, "mpv software render failed");
             continue;
         }
-        // `rgb0` leaves the padding byte undefined; make it opaque RGBA.
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
-        }
+        make_opaque(&mut pixels);
         {
             let mut state = shared.lock();
             state.serial += 1;
@@ -1057,6 +1069,19 @@ mod tests {
             "Opening http://h/s?ticket=***&x=1 failed token=***"
         );
         assert_eq!(redact("plain"), "plain");
+    }
+
+    #[test]
+    fn opaque_pixels_preserve_rgb_and_handle_partial_blocks() {
+        for n in 0..=65 {
+            let mut actual: Vec<u8> = (0..n * 4 + 2).map(|i| (i * 43) as u8).collect();
+            let mut expected = actual.clone();
+            for pixel in expected[1..1 + n * 4].chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+            make_opaque(&mut actual[1..1 + n * 4]);
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
