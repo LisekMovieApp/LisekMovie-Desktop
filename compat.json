@@ -1,0 +1,25 @@
+{
+  "_about": "What this app needs from a LisekMovie server. Read by the LisekMovie Panel (compatibility table). Keep it in sync when the app starts or stops using a server feature.",
+  "app": "LisekMovie Desktop",
+  "server": {
+    "min_version": "1.0.0-beta",
+    "api_levels": [
+      0,
+      1
+    ]
+  },
+  "features": {
+    "device_code": {
+      "required": false,
+      "what": "Sign in with a code shown on another device (/link)."
+    },
+    "image_variants": {
+      "required": false,
+      "what": "Smaller poster copies, so libraries load faster."
+    },
+    "bug_reports": {
+      "required": false,
+      "what": "Settings > Report a problem."
+    }
+  }
+}
