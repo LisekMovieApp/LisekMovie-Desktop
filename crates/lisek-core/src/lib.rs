@@ -40,7 +40,7 @@ pub use browse::{
 pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use download::{DownloadEnd, DownloadTicket};
-pub use error::{ApiError, ErrorKind};
+pub use error::{ApiError, ConnectionProblem, ErrorKind};
 pub use models::{
     AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, HelloVerdict, LoginResponse,
     Me, SessionToken, Status, SystemInfo, User,

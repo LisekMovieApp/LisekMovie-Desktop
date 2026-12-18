@@ -74,13 +74,14 @@ impl Browser {
     }
 
     pub(super) fn failure<'a>(&self, message: &str) -> Element<'a, Message> {
+        let mut body = column![text(message.to_owned()).size(font::SM).color(color::ERROR)];
+        if self.auto_retry {
+            body = body.push(widget::muted(self.t("error.auto_retry")));
+        }
         container(
-            column![
-                text(message.to_owned()).size(font::SM).color(color::ERROR),
-                widget::secondary_button(self.t("common.retry")).on_press(Message::Retry),
-            ]
-            .spacing(gap::S3)
-            .align_x(Alignment::Center),
+            body.push(widget::secondary_button(self.t("common.retry")).on_press(Message::Retry))
+                .spacing(gap::S3)
+                .align_x(Alignment::Center),
         )
         .padding(gap::S12)
         .center_x(Length::Fill)

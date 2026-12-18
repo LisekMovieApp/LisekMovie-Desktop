@@ -285,8 +285,8 @@ impl App {
             self.settings.subtitle_background = back;
             changed = true;
         }
-        if !offline && watch.quality() != self.settings.quality {
-            self.settings.quality = watch.quality();
+        if !offline && watch.saved_quality() != self.settings.quality {
+            self.settings.quality = watch.saved_quality();
             changed = true;
         }
         if changed {

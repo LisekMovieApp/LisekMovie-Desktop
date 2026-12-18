@@ -5,7 +5,7 @@ use std::time::Duration;
 use iced::widget::{container, text};
 use iced::{Element, Length, Padding, window};
 
-use lisek_core::{ApiError, ConnectError, ErrorKind};
+use lisek_core::{ApiError, ConnectError, ConnectionProblem, ErrorKind};
 use lisek_ui::style;
 use lisek_ui::theme::tokens::{space as gap, text as font};
 
@@ -38,7 +38,14 @@ pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
         ErrorKind::NotFound => "error.not_found",
         ErrorKind::BadRequest => "error.bad_request",
         ErrorKind::ServerFailure => "error.server_failure",
-        ErrorKind::Connection => "error.connection",
+        ErrorKind::ServerBusy => "error.server_busy",
+        ErrorKind::Connection => match error.connection_problem() {
+            Some(ConnectionProblem::NoNetwork) => "error.no_network",
+            Some(ConnectionProblem::NameNotFound) => "error.name_not_found",
+            Some(ConnectionProblem::Refused) => "error.server_stopped",
+            Some(ConnectionProblem::NoAnswer) => "error.no_answer",
+            _ => "error.connection",
+        },
         ErrorKind::CertificateUntrusted => "security.cert_untrusted_title",
         ErrorKind::CertificateChanged => "security.cert_changed_title",
         ErrorKind::Incompatible => "error.not_lisek",

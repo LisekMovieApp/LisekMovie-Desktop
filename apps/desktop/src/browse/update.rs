@@ -24,11 +24,17 @@ impl Browser {
             Page::Home(Load::Ready(data)) => hero_items(&data.feed).len() > 1,
             _ => false,
         };
-        if rotating && !self.hero_paused && !self.menu_open {
+        let hero = if rotating && !self.hero_paused && !self.menu_open {
             iced::time::every(HERO_ROTATE).map(|_| Message::HeroTick)
         } else {
             Subscription::none()
-        }
+        };
+        let retry = if self.auto_retry {
+            iced::time::every(super::AUTO_RETRY).map(|_| Message::AutoRetry)
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([hero, retry])
     }
 
     /// Loads the pictures of the hero slide shown and of the next one.
@@ -299,7 +305,16 @@ impl Browser {
                 }
                 Task::none()
             }
-            Message::Retry => self.reload(),
+            Message::Retry => {
+                self.auto_retry = false;
+                self.reload()
+            }
+            Message::AutoRetry => {
+                if !std::mem::take(&mut self.auto_retry) {
+                    return Task::none();
+                }
+                self.reload()
+            }
             Message::LibrariesLoaded(result) => match *result {
                 Ok(libraries) => {
                     self.libraries = libraries;
@@ -642,6 +657,9 @@ impl Browser {
             return Task::done(Message::SessionLost);
         }
         tracing::warn!(?error, "browse request failed");
+        if error.is_temporary() {
+            self.auto_retry = true;
+        }
         Task::none()
     }
 }

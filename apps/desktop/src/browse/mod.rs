@@ -233,6 +233,8 @@ pub enum Message {
     OpenMyList,
     OpenPerson(String),
     Retry,
+    /// Load a page again that failed for a passing reason.
+    AutoRetry,
     // Item flags.
     ToggleWatched,
     ToggleFavorite,
@@ -328,7 +330,13 @@ pub struct Browser {
     compact: bool,
     /// Items with a download: `true` when complete (set by the app).
     pub downloaded: HashMap<String, bool>,
+    /// A page failed for a reason that may pass (network, restarting
+    /// server): it is loaded again on its own after [`AUTO_RETRY`].
+    auto_retry: bool,
 }
+
+/// Wait before loading a failed page again by itself.
+const AUTO_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Browser {
     /// Fetches images for something outside the pages (the music bar).
@@ -377,6 +385,7 @@ impl Browser {
             images,
             page: Page::Home(Load::Loading),
             history: Vec::new(),
+            auto_retry: false,
             width: 1280.0,
             height: 800.0,
             scrolled: false,

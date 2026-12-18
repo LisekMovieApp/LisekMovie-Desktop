@@ -181,6 +181,39 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "The player could not start:",
         ),
         "player.buffering" => ("Buforowanie…", "Buffering…"),
+        "player.reconnecting" => (
+            "Utracono połączenie z serwerem. Łączę ponownie…",
+            "Lost the connection to the server. Reconnecting…",
+        ),
+        "player.reconnect_attempt" => ("Próba {n} z {max}", "Attempt {n} of {max}"),
+        "player.reconnected" => (
+            "Połączenie wróciło, oglądasz dalej.",
+            "Connection is back, playback continues.",
+        ),
+        "player.quality_lowered" => (
+            "Wolne połączenie: obniżono jakość do {quality}. Zmienisz ją w ustawieniach odtwarzacza.",
+            "Slow connection: quality lowered to {quality}. Change it in the player settings.",
+        ),
+        "stats.title" => ("Statystyki odtwarzania", "Playback statistics"),
+        "stats.mode" => ("Tryb", "Mode"),
+        "stats.direct" => ("Odtwarzanie bezpośrednie", "Direct play"),
+        "stats.remux" => ("Zmiana kontenera (remux)", "Remux"),
+        "stats.transcode" => ("Konwersja (transkodowanie)", "Transcoding"),
+        "stats.offline" => ("Plik pobrany", "Downloaded file"),
+        "stats.sent" => ("Serwer wysyła", "Server sends"),
+        "stats.lowered" => ("obniżona automatycznie", "lowered automatically"),
+        "stats.video" => ("Obraz", "Video"),
+        "stats.decoder" => ("Dekodowanie", "Decoding"),
+        "stats.software" => ("programowe (CPU)", "software (CPU)"),
+        "stats.hardware" => ("sprzętowe (GPU)", "hardware (GPU)"),
+        "stats.bitrate" => ("Bitrate obrazu", "Video bitrate"),
+        "stats.audio" => ("Dźwięk", "Audio"),
+        "stats.buffer" => ("Bufor · pobieranie", "Buffer · download"),
+        "stats.dropped" => (
+            "Zgubione klatki (wyświetl. / dekoder)",
+            "Dropped frames (output / decoder)",
+        ),
+        "stats.stalls" => ("Zacięcia (2 min)", "Stalls (2 min)"),
         "player.subtitles_off" => ("Wyłączone", "Off"),
         "player.tracks" => ("Audio i napisy", "Audio and subtitles"),
         "player.settings" => ("Ustawienia odtwarzania", "Playback settings"),
@@ -278,6 +311,30 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "error.connection" => (
             "Nie można połączyć się z serwerem. Sprawdź adres i sieć.",
             "Cannot reach the server. Check the address and the network.",
+        ),
+        "error.no_network" => (
+            "Brak sieci na tym urządzeniu. Sprawdź Wi-Fi lub kabel.",
+            "This device has no network. Check Wi-Fi or the cable.",
+        ),
+        "error.name_not_found" => (
+            "Nie można znaleźć adresu serwera. Sprawdź internet i pisownię adresu.",
+            "The server's address cannot be found. Check the internet and the spelling.",
+        ),
+        "error.server_stopped" => (
+            "Komputer z serwerem odpowiada, ale LisekMovie na nim nie działa (wyłączony albo się uruchamia).",
+            "The server computer answers, but LisekMovie is not running on it (stopped or starting).",
+        ),
+        "error.no_answer" => (
+            "Serwer nie odpowiada. Poza domem włącz WireGuard; w domu sprawdź, czy serwer jest włączony.",
+            "The server does not answer. Away from home turn on WireGuard; at home check that the server is on.",
+        ),
+        "error.auto_retry" => (
+            "Spróbuję ponownie sam za kilka sekund.",
+            "I will try again by myself in a few seconds.",
+        ),
+        "error.server_busy" => (
+            "Serwer jest zajęty: zbyt wiele osób ogląda z konwersją. Spróbuj za chwilę albo wybierz jakość Oryginalna.",
+            "The server is busy: too many people are watching with conversion. Try again shortly or pick Original quality.",
         ),
         "error.not_lisek" => (
             "Pod tym adresem nie ma serwera LisekMovie.",

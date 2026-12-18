@@ -1076,7 +1076,7 @@ mod tests {
         for n in 0..=65 {
             let mut actual: Vec<u8> = (0..n * 4 + 2).map(|i| (i * 43) as u8).collect();
             let mut expected = actual.clone();
-            for pixel in expected[1..1 + n * 4].chunks_exact_mut(4) {
+            for pixel in expected[1..1 + n * 4].as_chunks_mut::<4>().0 {
                 pixel[3] = 255;
             }
             make_opaque(&mut actual[1..1 + n * 4]);

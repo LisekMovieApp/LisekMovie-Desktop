@@ -80,6 +80,10 @@ pub enum ErrorKind {
     RateLimited,
     /// The server is not set up yet or its database is down.
     ServerNotReady,
+    /// The server is busy: all its transcoding slots are taken
+    /// (`503 transcode_capacity_reached`). Trying later or the original
+    /// quality helps.
+    ServerBusy,
     /// The item or endpoint does not exist.
     NotFound,
     /// The request was rejected as invalid.
@@ -113,6 +117,31 @@ impl ApiError {
             ApiError::Decode(_) | ApiError::NotLisekServer => ErrorKind::Incompatible,
             ApiError::Address(_) | ApiError::NotSignedIn | ApiError::Setup(_) => ErrorKind::Client,
         }
+    }
+
+    /// What went wrong on the way to the server, for a [`ErrorKind::Connection`]
+    /// error; `None` for every other kind.
+    pub fn connection_problem(&self) -> Option<ConnectionProblem> {
+        match self {
+            ApiError::Timeout => Some(ConnectionProblem::NoAnswer),
+            ApiError::Tls(_) => Some(ConnectionProblem::Secure),
+            ApiError::Connect(text) => Some(ConnectionProblem::from_text(text)),
+            _ => None,
+        }
+    }
+
+    /// Whether trying the same call again later may work: network trouble,
+    /// a restarting or busy server. Not for answers that will not change
+    /// (wrong password, not found, blocked device).
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self.kind(),
+            ErrorKind::Connection
+                | ErrorKind::ServerNotReady
+                | ErrorKind::ServerFailure
+                | ErrorKind::ServerBusy
+                | ErrorKind::RateLimited
+        )
     }
 
     /// HTTP status, if the server answered.
@@ -167,6 +196,61 @@ impl ApiError {
     }
 }
 
+/// Why the server could not be reached, told apart so the user knows where
+/// to look: the own network, the VPN, or the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConnectionProblem {
+    /// This device has no network (cable out, Wi-Fi off).
+    NoNetwork,
+    /// The server's name cannot be found (DNS), often no internet or a typo.
+    NameNotFound,
+    /// The computer answered but nothing listens on the port: the
+    /// LisekMovie server is stopped or restarting.
+    Refused,
+    /// Nothing answers at the address: the server computer is off, or it
+    /// is only reachable through a VPN (WireGuard) that is not connected.
+    NoAnswer,
+    /// The secure connection (TLS) failed.
+    Secure,
+}
+
+impl ConnectionProblem {
+    /// Reads the operating system's error text (Linux, macOS, Windows).
+    fn from_text(text: &str) -> Self {
+        let text = text.to_ascii_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+        if has(&[
+            "network is unreachable",
+            "network unreachable",
+            "os error 10051",
+            "os error 101)",
+        ]) {
+            ConnectionProblem::NoNetwork
+        } else if has(&[
+            "dns error",
+            "failed to lookup",
+            "name or service not known",
+            "no such host",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+            "os error 11001",
+        ]) {
+            ConnectionProblem::NameNotFound
+        } else if has(&[
+            "connection refused",
+            "actively refused",
+            "os error 10061",
+            "os error 111)",
+            "os error 61)",
+        ]) {
+            ConnectionProblem::Refused
+        } else {
+            ConnectionProblem::NoAnswer
+        }
+    }
+}
+
 fn classify(status: u16, code: Option<&str>) -> ErrorKind {
     match (status, code) {
         (401, Some("invalid_credentials")) => ErrorKind::InvalidCredentials,
@@ -174,6 +258,7 @@ fn classify(status: u16, code: Option<&str>) -> ErrorKind {
         (403, Some("password_change_required")) => ErrorKind::PasswordChangeRequired,
         (403, Some("device_blocked")) => ErrorKind::DeviceBlocked,
         (426, _) | (_, Some("client_update_required")) => ErrorKind::UpdateRequired,
+        (_, Some("transcode_capacity_reached")) => ErrorKind::ServerBusy,
         (403, _) => ErrorKind::Forbidden,
         (404, _) => ErrorKind::NotFound,
         (429, _) => ErrorKind::RateLimited,
@@ -212,6 +297,52 @@ fn is_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_transcoder_is_not_a_server_failure() {
+        let e = ApiError::from_response(
+            503,
+            None,
+            br#"{"error_code":"transcode_capacity_reached","message":"busy"}"#,
+        );
+        assert_eq!(e.kind(), ErrorKind::ServerBusy);
+        assert!(e.is_temporary());
+        assert!(!ApiError::from_response(404, None, b"").is_temporary());
+    }
+
+    #[test]
+    fn connection_problems_are_told_apart() {
+        let problem = |text: &str| ApiError::Connect(text.into()).connection_problem();
+        assert_eq!(
+            problem(
+                "error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)"
+            ),
+            Some(ConnectionProblem::Refused)
+        );
+        assert_eq!(
+            problem(
+                "tcp connect error: No connection could be made because the target machine actively refused it. (os error 10061)"
+            ),
+            Some(ConnectionProblem::Refused)
+        );
+        assert_eq!(
+            problem("dns error: failed to lookup address information: Name or service not known"),
+            Some(ConnectionProblem::NameNotFound)
+        );
+        assert_eq!(
+            problem("tcp connect error: Network is unreachable (os error 101)"),
+            Some(ConnectionProblem::NoNetwork)
+        );
+        assert_eq!(
+            problem("tcp connect error: No route to host (os error 113)"),
+            Some(ConnectionProblem::NoAnswer)
+        );
+        assert_eq!(
+            ApiError::Timeout.connection_problem(),
+            Some(ConnectionProblem::NoAnswer)
+        );
+        assert_eq!(ApiError::NotSignedIn.connection_problem(), None);
+    }
 
     #[test]
     fn json_error_body() {

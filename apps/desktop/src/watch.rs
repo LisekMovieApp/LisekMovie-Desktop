@@ -36,6 +36,23 @@ const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 const NEXT_COUNTDOWN: u64 = 10;
 /// Step of the arrow keys.
 const SEEK_STEP: Duration = Duration::from_secs(10);
+/// Waits between reconnection attempts after the stream broke; the last one
+/// repeats until [`RECONNECT_ATTEMPTS`] are used (about 5 minutes in all).
+const RECONNECT_DELAYS: [u64; 6] = [1, 2, 4, 8, 15, 30];
+const RECONNECT_ATTEMPTS: u32 = 14;
+/// Stalls this close together (count, window) lower the quality.
+const STALLS_TO_LOWER: usize = 3;
+const STALL_WINDOW: Duration = Duration::from_secs(120);
+/// One stall this long lowers the quality at once.
+const LONG_STALL: Duration = Duration::from_secs(8);
+/// Buffering this long while playing counts as a lost connection.
+const DEAD_STALL: Duration = Duration::from_secs(30);
+/// Buffering right after a start or seek is expected, not a stall.
+const SETTLE_TIME: Duration = Duration::from_secs(4);
+/// An end of stream this far before the media's end is a broken connection.
+const EARLY_END_MARGIN: Duration = Duration::from_secs(30);
+/// How long a notice (quality lowered, connection back) stays on screen.
+const NOTICE_TIME: Duration = Duration::from_secs(6);
 
 /// What to play.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -101,6 +118,21 @@ pub enum Message {
     /// The pointer is over the seek bar, this many pixels from its left.
     SeekHover(f32),
     SeekHoverEnd,
+    /// Show or hide the playback statistics.
+    ToggleStats,
+    /// Try to start again after an error.
+    Retry,
+}
+
+/// The stream broke and the player is trying to get it back.
+#[derive(Debug, Clone, Copy)]
+struct Reconnect {
+    /// Attempts made so far.
+    attempt: u32,
+    /// When the next attempt starts; `None` while one is running.
+    at: Option<Instant>,
+    /// Where to continue (seconds).
+    resume_at: Option<f64>,
 }
 
 /// Seek-bar preview thumbnails, decoded once per item.
@@ -234,6 +266,28 @@ pub struct Watch {
     seek_hover: Option<f32>,
     /// The thumbnail shown above the seek bar and its time (seconds).
     preview: Option<(TrickplayTile, image::Handle, f64)>,
+    /// Quality the user picked (the setting or the player menu); [`Self::quality`]
+    /// may be lower after stalls.
+    chosen_quality: Quality,
+    /// The user picked a quality in this player: no automatic changes.
+    quality_locked: bool,
+    /// Reconnecting after the stream broke.
+    reconnect: Option<Reconnect>,
+    /// The error can be fixed by trying again (network, busy server).
+    error_retry: bool,
+    /// Recent stalls (start times) and the one going on.
+    stalls: Vec<Instant>,
+    stall_since: Option<Instant>,
+    /// Last start of a stream or seek: buffering just after is expected.
+    settled_from: Instant,
+    /// Last position seen while the stream was going (for resuming after it
+    /// broke: mpv may report the broken stream as its end).
+    last_position: Option<Duration>,
+    /// A short message over the video and when it goes away.
+    notice: Option<(String, Instant)>,
+    /// Playback statistics shown, and their lines (refreshed every tick).
+    stats: bool,
+    stats_lines: Vec<(&'static str, String)>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -362,6 +416,17 @@ impl Watch {
             trickplay: None,
             seek_hover: None,
             preview: None,
+            chosen_quality: settings.quality,
+            quality_locked: false,
+            reconnect: None,
+            error_retry: false,
+            stalls: Vec::new(),
+            stall_since: None,
+            settled_from: Instant::now(),
+            last_position: None,
+            notice: None,
+            stats: false,
+            stats_lines: Vec::new(),
         };
         watch.resize(size);
         watch.apply_subtitle_style();
@@ -422,6 +487,17 @@ impl Watch {
             trickplay: None,
             seek_hover: None,
             preview: None,
+            chosen_quality: Quality::Original,
+            quality_locked: true,
+            reconnect: None,
+            error_retry: false,
+            stalls: Vec::new(),
+            stall_since: None,
+            settled_from: Instant::now(),
+            last_position: None,
+            notice: None,
+            stats: false,
+            stats_lines: Vec::new(),
         };
         watch.resize(size);
         watch.apply_subtitle_style();
@@ -493,9 +569,10 @@ impl Watch {
         })
     }
 
-    /// Quality the user left the player at (kept for the next video).
-    pub fn quality(&self) -> Quality {
-        self.quality
+    /// Quality the user left the player at (kept for the next video). A
+    /// quality lowered automatically after stalls is not kept.
+    pub fn saved_quality(&self) -> Quality {
+        self.chosen_quality
     }
 
     /// Subtitle size and background the user left the player at.
@@ -552,8 +629,9 @@ impl Watch {
         if self.session.is_some() && !self.finished {
             subs.push(iced::time::every(self.heartbeat).map(|_| Message::Heartbeat));
         }
-        // Hides the controls and drives the next-episode countdown.
-        if !minimized || self.next_deadline.is_some() {
+        // Hides the controls and drives the next-episode countdown and
+        // reconnection attempts.
+        if !minimized || self.next_deadline.is_some() || self.reconnect.is_some() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         }
         Subscription::batch(subs)
@@ -601,7 +679,11 @@ impl Watch {
             paused: self.status.paused,
             event,
             buffered_seconds: self.status.buffered.map(|b| b.as_secs_f64()),
-            dropped_frames: None,
+            dropped_frames: self
+                .player
+                .as_ref()
+                .and_then(|p| p.property("frame-drop-count"))
+                .and_then(|v| v.parse().ok()),
         };
         Some((self.client.clone()?, progress))
     }
@@ -680,13 +762,51 @@ impl Watch {
                 }
             }
             Message::Tick => {
+                let now = Instant::now();
+                if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
+                    self.notice = None;
+                }
+                if self.stats {
+                    self.stats_lines = self.collect_stats();
+                }
+                if let Some(Reconnect { at: Some(at), .. }) = self.reconnect
+                    && now >= at
+                {
+                    return self.reconnect_now();
+                }
+                if let Some(task) = self.check_stall(now) {
+                    return task;
+                }
                 if let Some(deadline) = self.next_deadline
-                    && Instant::now() >= deadline
+                    && now >= deadline
                 {
                     self.next_deadline = None;
                     return Task::done(Message::PlayNext);
                 }
                 Task::none()
+            }
+            Message::ToggleStats => {
+                self.stats = !self.stats;
+                self.stats_lines = if self.stats {
+                    self.collect_stats()
+                } else {
+                    Vec::new()
+                };
+                Task::none()
+            }
+            Message::Retry => {
+                if !self.error_retry || self.player.is_none() {
+                    return Task::none();
+                }
+                let resume_at = self.status.position.map(|p| p.as_secs_f64());
+                self.error = None;
+                self.error_retry = false;
+                self.reconnect = Some(Reconnect {
+                    attempt: 0,
+                    at: None,
+                    resume_at,
+                });
+                self.reconnect_now()
             }
             Message::MouseMoved => {
                 self.last_motion = Instant::now();
@@ -738,6 +858,8 @@ impl Watch {
                     return Task::none();
                 }
                 self.quality = quality;
+                self.chosen_quality = quality;
+                self.quality_locked = true;
                 self.max_height = quality.max_height();
                 self.restart()
             }
@@ -852,8 +974,240 @@ impl Watch {
         self.next_deadline = None;
         self.added_subtitles.clear();
         self.error = None;
+        self.error_retry = false;
+        self.stalls.clear();
+        self.stall_since = None;
+        self.settled_from = Instant::now();
         // The new session only after the old one is closed on the server.
         stop.chain(self.start(position.or(Some(0.0))))
+    }
+
+    /// The stream broke: stop it and try again shortly where it stopped.
+    fn begin_reconnect(&mut self) -> Task<Message> {
+        let resume_at = self
+            .last_position
+            .or(self.status.position)
+            .map(|p| p.as_secs_f64());
+        tracing::info!(?resume_at, "stream lost, reconnecting");
+        if let Some(player) = &mut self.player {
+            let _ = player.stop();
+        }
+        // Try to close the old session; on a dead network this just fails.
+        let stop = if self.finished {
+            Task::none()
+        } else {
+            self.report(ProgressEvent::Stop)
+        };
+        self.session = None;
+        self.reported_paused = None;
+        self.finished = false;
+        self.end_handled = false;
+        self.added_subtitles.clear();
+        self.stall_since = None;
+        self.stalls.clear();
+        self.reconnect = Some(Reconnect {
+            attempt: 0,
+            at: Some(Instant::now() + Duration::from_secs(RECONNECT_DELAYS[0])),
+            resume_at,
+        });
+        stop
+    }
+
+    /// Starts the next reconnection attempt.
+    fn reconnect_now(&mut self) -> Task<Message> {
+        let Some(reconnect) = &mut self.reconnect else {
+            return Task::none();
+        };
+        reconnect.attempt += 1;
+        reconnect.at = None;
+        let resume_at = reconnect.resume_at;
+        self.session = None;
+        self.error = None;
+        self.added_subtitles.clear();
+        self.start(resume_at.or(Some(0.0)))
+    }
+
+    /// The attempt failed: wait longer, or give up after the last one.
+    fn schedule_reconnect(&mut self, error: &ApiError) {
+        let Some(reconnect) = &mut self.reconnect else {
+            return;
+        };
+        if reconnect.attempt >= RECONNECT_ATTEMPTS {
+            self.reconnect = None;
+            self.error_retry = true;
+            self.error = Some(api_error_text(self.lang, error));
+            return;
+        }
+        let index = (reconnect.attempt as usize).min(RECONNECT_DELAYS.len() - 1);
+        reconnect.at = Some(Instant::now() + Duration::from_secs(RECONNECT_DELAYS[index]));
+        tracing::debug!(attempt = reconnect.attempt, ?error, "reconnect failed");
+    }
+
+    /// Notes when playback stops to fill the buffer (not after a start or
+    /// seek, and not when paused).
+    fn track_stall(&mut self) {
+        let playing = !self.status.paused && !self.status.ended && self.session.is_some();
+        let stalled = self.status.buffering && playing;
+        match (stalled, self.stall_since) {
+            (true, None) if self.settled_from.elapsed() >= SETTLE_TIME => {
+                let now = Instant::now();
+                self.stall_since = Some(now);
+                self.stalls
+                    .retain(|t| now.duration_since(*t) < STALL_WINDOW);
+                self.stalls.push(now);
+            }
+            (false, Some(_)) => self.stall_since = None,
+            _ => {}
+        }
+    }
+
+    /// Lowers the quality after repeated or long stalls; a stall that does
+    /// not end is treated as a lost connection.
+    fn check_stall(&mut self, now: Instant) -> Option<Task<Message>> {
+        let since = self.stall_since?;
+        let stalled_for = now.duration_since(since);
+        if stalled_for >= DEAD_STALL && self.reconnect.is_none() {
+            return Some(self.begin_reconnect());
+        }
+        let repeated = self.stalls.len() >= STALLS_TO_LOWER;
+        if (repeated || stalled_for >= LONG_STALL)
+            && let Some(lower) = self.lower_quality()
+        {
+            tracing::info!(
+                ?lower,
+                stalls = self.stalls.len(),
+                "lowering quality after stalls"
+            );
+            self.quality = lower;
+            self.max_height = lower.max_height();
+            let text = self
+                .t("player.quality_lowered")
+                .replace("{quality}", &quality_label(self.lang, lower));
+            self.show_notice(text);
+            return Some(self.restart());
+        }
+        None
+    }
+
+    /// Whether the stream ended well before the media's end.
+    fn stopped_early(&self) -> bool {
+        let duration = self.known_duration();
+        match self.last_position {
+            Some(at) if !duration.is_zero() => at + EARLY_END_MARGIN < duration,
+            _ => false,
+        }
+    }
+
+    /// The next quality down, if the player may change it on its own.
+    fn lower_quality(&self) -> Option<Quality> {
+        if self.quality_locked || self.is_offline() || self.session.is_none() {
+            return None;
+        }
+        let source = self.session.as_ref().and_then(|s| s.source_height);
+        match self.quality {
+            Quality::Original if source.is_some_and(|h| h > 1080) => Some(Quality::P1080),
+            Quality::Original | Quality::P1080 => Some(Quality::P720),
+            Quality::P720 => Some(Quality::P480),
+            Quality::P480 => None,
+        }
+    }
+
+    fn show_notice(&mut self, text: String) {
+        self.notice = Some((text, Instant::now() + NOTICE_TIME));
+    }
+
+    /// Lines of the statistics panel: what the server sends and how this
+    /// computer plays it.
+    fn collect_stats(&self) -> Vec<(&'static str, String)> {
+        let mut lines = Vec::new();
+        let prop = |name: &str| {
+            self.player
+                .as_ref()
+                .and_then(|p| p.property(name))
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(session) = &self.session {
+            let mode = match session.playback_mode() {
+                lisek_core::PlaybackMode::DirectPlay => self.t("stats.direct"),
+                lisek_core::PlaybackMode::Remux => self.t("stats.remux"),
+                lisek_core::PlaybackMode::Transcode => self.t("stats.transcode"),
+            };
+            let mut line = mode.to_owned();
+            if !session.reasons.is_empty() {
+                line.push_str(&format!(" ({})", session.reasons.join(", ")));
+            }
+            lines.push(("stats.mode", line));
+            let d = &session.delivered;
+            let mut sent = format!("{} {}×{}", d.video_codec, d.width, d.height);
+            if d.tone_mapped {
+                sent.push_str(" · HDR→SDR");
+            }
+            if let Some(audio) = &d.audio_codec {
+                sent.push_str(&format!(" · {audio}"));
+                if let Some(ch) = d.audio_channels {
+                    sent.push_str(&format!(" {ch} ch"));
+                }
+            }
+            lines.push(("stats.sent", sent));
+        } else if self.is_offline() {
+            lines.push(("stats.mode", self.t("stats.offline").to_owned()));
+        }
+        let quality = if self.quality == self.chosen_quality {
+            quality_label(self.lang, self.quality)
+        } else {
+            format!(
+                "{} ({})",
+                quality_label(self.lang, self.quality),
+                self.t("stats.lowered")
+            )
+        };
+        lines.push(("player.quality", quality));
+        if let (Some(w), Some(h)) = (prop("video-params/w"), prop("video-params/h")) {
+            let mut video = format!("{}×{}", w, h);
+            if let Some(codec) = prop("video-format") {
+                video = format!("{codec} {video}");
+            }
+            if let Some(fps) = prop("estimated-vf-fps").or_else(|| prop("container-fps"))
+                && let Ok(fps) = fps.parse::<f64>()
+            {
+                video.push_str(&format!(" @ {fps:.2} fps"));
+            }
+            if matches!(prop("video-params/gamma").as_deref(), Some("pq" | "hlg")) {
+                video.push_str(" · HDR");
+            }
+            lines.push(("stats.video", video));
+        }
+        let decoder = match prop("hwdec-current").as_deref() {
+            None | Some("no") => self.t("stats.software").to_owned(),
+            Some(hw) => format!("{} ({hw})", self.t("stats.hardware")),
+        };
+        lines.push(("stats.decoder", decoder));
+        let mbit = |v: String| {
+            v.parse::<f64>()
+                .ok()
+                .map(|b| format!("{:.1} Mb/s", b / 1e6))
+        };
+        if let Some(rate) = prop("video-bitrate").and_then(mbit) {
+            lines.push(("stats.bitrate", rate));
+        }
+        if let Some(audio) = prop("audio-codec-name") {
+            let ch = prop("audio-params/channel-count")
+                .map(|c| format!(" {c} ch"))
+                .unwrap_or_default();
+            lines.push(("stats.audio", format!("{audio}{ch}")));
+        }
+        if let Some(cache) = prop("demuxer-cache-duration").and_then(|v| v.parse::<f64>().ok()) {
+            let mut buffer = format!("{cache:.1} s");
+            if let Some(speed) = prop("cache-speed").and_then(|v| v.parse::<f64>().ok()) {
+                buffer.push_str(&format!(" · {:.1} Mb/s", speed * 8.0 / 1e6));
+            }
+            lines.push(("stats.buffer", buffer));
+        }
+        let dropped = prop("frame-drop-count").unwrap_or_else(|| "0".into());
+        let decoder_dropped = prop("decoder-frame-drop-count").unwrap_or_else(|| "0".into());
+        lines.push(("stats.dropped", format!("{dropped} / {decoder_dropped}")));
+        lines.push(("stats.stalls", self.stalls.len().to_string()));
+        lines
     }
 
     /// Duration of the media, as far as it is known.
@@ -912,6 +1266,9 @@ impl Watch {
             }
         }
         self.status.position = Some(position);
+        self.last_position = Some(position);
+        self.settled_from = Instant::now();
+        self.stall_since = None;
         self.status.ended = false;
         self.end_handled = false;
         self.next_deadline = None;
@@ -936,11 +1293,21 @@ impl Watch {
                 response
             }
             Err(error) if error.status() == Some(401) => return Task::done(Message::SessionLost),
+            Err(error) if error.is_temporary() && self.reconnect.is_some() => {
+                self.schedule_reconnect(&error);
+                return Task::none();
+            }
             Err(error) => {
+                self.reconnect = None;
+                self.error_retry = error.is_temporary();
                 self.error = Some(api_error_text(self.lang, &error));
                 return Task::none();
             }
         };
+        if self.reconnect.take().is_some_and(|r| r.attempt > 0) {
+            self.show_notice(self.t("player.reconnected").to_owned());
+        }
+        self.settled_from = Instant::now();
         tracing::info!(
             mode = %session.mode,
             hls = session.hls,
@@ -1046,6 +1413,21 @@ impl Watch {
             return self.upload_frame();
         }
         self.status = player.status();
+        self.track_stall();
+        if !self.status.ended && self.status.position.is_some() {
+            self.last_position = self.status.position;
+        }
+        // A server stream that stops long before the end did not end: the
+        // connection broke (mpv reports that as the end of the file).
+        if self.status.ended
+            && !self.end_handled
+            && self.reconnect.is_none()
+            && self.session.is_some()
+            && !self.is_offline()
+            && self.stopped_early()
+        {
+            return self.begin_reconnect();
+        }
         // Status is shared with the player thread, so it can already say
         // "ended" before the Ended event itself arrives: act on the status.
         if self.status.ended && !self.end_handled {
@@ -1062,6 +1444,12 @@ impl Watch {
             // While a new stream is being asked for, errors belong to the
             // old one.
             PlayerEvent::Error(_) if self.session.is_none() && !self.is_offline() => Task::none(),
+            // A stream from the server broke (network, VPN, server restart):
+            // get it back where it stopped instead of giving up.
+            PlayerEvent::Error(_) if !self.is_offline() && self.reconnect.is_none() => {
+                self.begin_reconnect()
+            }
+            PlayerEvent::Error(_) if !self.is_offline() => Task::none(),
             PlayerEvent::Error(message) => {
                 self.error = Some(format!("{} {message}", self.t("player.failed")));
                 Task::none()
@@ -1129,6 +1517,7 @@ impl Watch {
             }
             Key::Character(c) if c.eq_ignore_ascii_case("m") => Message::ToggleMute,
             Key::Character(c) if c.eq_ignore_ascii_case("f") => Message::ToggleFullscreen,
+            Key::Character(c) if c.eq_ignore_ascii_case("i") => Message::ToggleStats,
             Key::Character(c) if c.eq_ignore_ascii_case("n") && self.next.is_some() => {
                 Message::PlayNext
             }
@@ -1173,6 +1562,8 @@ impl Watch {
         ];
         if let Some(error) = &self.error {
             layers.push(self.error_view(error));
+        } else if let Some(reconnect) = &self.reconnect {
+            layers.push(self.reconnect_view(reconnect));
         } else {
             if (self.session.is_none() && !self.is_offline())
                 || self.status.state == PlaybackState::Loading
@@ -1191,6 +1582,12 @@ impl Watch {
             if let Some(preview) = self.preview_view().filter(|_| self.controls_visible()) {
                 layers.push(preview);
             }
+        }
+        if self.stats && !self.stats_lines.is_empty() {
+            layers.push(self.stats_view());
+        }
+        if let Some((notice, _)) = &self.notice {
+            layers.push(self.notice_view(notice));
         }
         let content = stack(layers).width(Length::Fill).height(Length::Fill);
         mouse_area(content)
@@ -1218,11 +1615,77 @@ impl Watch {
                     .color(color::TEXT_BODY)
             )
             .max_width(640),
+        ]
+        .spacing(gap::S4)
+        .align_x(Alignment::Center);
+        let mut buttons = row![].spacing(gap::S3);
+        if self.error_retry {
+            buttons = buttons
+                .push(widget::primary_button(self.t("common.retry")).on_press(Message::Retry));
+        }
+        buttons =
+            buttons.push(widget::primary_button(self.t("common.back")).on_press(Message::Close));
+        self.centered(body.push(buttons))
+    }
+
+    fn reconnect_view<'a>(&self, reconnect: &Reconnect) -> Element<'a, Message> {
+        let attempt = self
+            .t("player.reconnect_attempt")
+            .replace("{n}", &reconnect.attempt.max(1).to_string())
+            .replace("{max}", &RECONNECT_ATTEMPTS.to_string());
+        let body = column![
+            text(self.t("player.reconnecting"))
+                .size(font::XL2)
+                .font(widget::semibold()),
+            text(attempt).size(font::BASE).color(color::TEXT_BODY),
             widget::primary_button(self.t("common.back")).on_press(Message::Close),
         ]
         .spacing(gap::S4)
         .align_x(Alignment::Center);
         self.centered(body)
+    }
+
+    fn notice_view<'a>(&self, notice: &str) -> Element<'a, Message> {
+        container(
+            container(
+                text(notice.to_owned())
+                    .size(font::BASE)
+                    .color(color::TEXT_STRONG),
+            )
+            .padding(Padding::from([gap::S2, gap::S4]))
+            .style(lisek_ui::theme::style::container_player_panel),
+        )
+        .center_x(Length::Fill)
+        .padding(Padding::ZERO.top(96.0))
+        .into()
+    }
+
+    fn stats_view<'a>(&self) -> Element<'a, Message> {
+        let mut lines = Column::new().spacing(2);
+        for (key, value) in &self.stats_lines {
+            lines = lines.push(
+                row![
+                    text(self.t(key))
+                        .size(font::SM)
+                        .color(color::TEXT_MUTED)
+                        .width(Length::Fixed(150.0)),
+                    text(value.clone()).size(font::SM).color(color::TEXT_STRONG),
+                ]
+                .spacing(gap::S2),
+            );
+        }
+        let heading = text(self.t("stats.title"))
+            .size(font::BASE)
+            .font(widget::semibold())
+            .color(color::TEXT_STRONG);
+        container(
+            container(column![heading, lines].spacing(gap::S2))
+                .padding(gap::S4)
+                .max_width(560)
+                .style(lisek_ui::theme::style::container_player_panel),
+        )
+        .padding(Padding::from([112.0, gap::S8]))
+        .into()
     }
 
     fn controls(&self) -> Element<'_, Message> {
@@ -1616,6 +2079,11 @@ impl Watch {
             ]
             .spacing(gap::S2),
         );
+        body = body.push(option_line(
+            self.t("stats.title").to_owned(),
+            self.stats,
+            Message::ToggleStats,
+        ));
         if !self.chapters.is_empty() {
             let now = self.status.position.unwrap_or_default().as_secs_f64();
             let current = self.chapters.iter().rposition(|c| c.start_seconds <= now);
