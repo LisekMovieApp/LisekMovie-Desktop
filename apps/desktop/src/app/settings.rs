@@ -41,6 +41,9 @@ impl App {
             ]
             .spacing(gap::S4)
             .align_y(Alignment::Center),
+            text(self.t("about.dev_notice"))
+                .size(font::SM)
+                .color(color::GOLD),
             widget::muted(self.t("about.privacy")),
             self.player_status(),
             self.update_status(),
@@ -224,6 +227,35 @@ fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
 }
 
 impl App {
+    /// The bar under the page that says the app is still in development,
+    /// until the user closes it.
+    pub(super) fn dev_notice_bar(&self) -> Option<Element<'_, Message>> {
+        if self.settings.dev_notice_dismissed {
+            return None;
+        }
+        let mut bar = row![
+            text(self.t("dev_notice.bar"))
+                .size(font::SM)
+                .color(color::GOLD)
+                .width(Length::Fill),
+        ]
+        .spacing(gap::S4)
+        .align_y(Alignment::Center);
+        if self.reports_available() {
+            bar = bar.push(
+                widget::secondary_button(self.t("report.title")).on_press(Message::OpenAbout),
+            );
+        }
+        bar = bar.push(widget::icon_button(Icon::Close).on_press(Message::DismissDevNotice));
+        Some(
+            container(bar)
+                .padding(Padding::from([gap::S2, gap::S4]))
+                .width(Length::Fill)
+                .style(style::container_card)
+                .into(),
+        )
+    }
+
     /// The bar under the page that announces a new version.
     pub(super) fn update_bar(&self) -> Option<Element<'_, Message>> {
         if !self.update_bar || matches!(self.screen, Screen::About) {

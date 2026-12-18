@@ -29,6 +29,10 @@
 
 ---
 
+> [!NOTE]
+> **Still in active development.** LisekMovie Desktop is a work in progress: things change between versions and bugs can happen.
+> If something does not work, use **Settings → Report a problem** in the app (on servers that accept reports) or [open an issue](https://github.com/LisekMovieApp/LisekMovie-Desktop/issues).
+
 Native desktop client for the [LisekMovie](https://github.com/LisekMovieApp/LisekMovie-app)
 self-hosted media server, for Linux, Windows and macOS. Written in Rust with
 [Iced](https://iced.rs); video through libmpv. Add your servers, pick one, sign in,

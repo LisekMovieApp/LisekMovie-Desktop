@@ -193,12 +193,18 @@ impl App {
         )
     }
 
+    /// Whether this server takes problem reports ("Report a problem" card).
+    pub(super) fn reports_available(&self) -> bool {
+        match (self.browser(), &self.report.available) {
+            (Some(browser), Some((server, true))) => *server == browser.server_id,
+            _ => false,
+        }
+    }
+
     /// The card body, `None` when the server does not take reports.
     pub(super) fn report_view(&self) -> Option<Element<'_, Message>> {
-        let browser = self.browser()?;
-        match &self.report.available {
-            Some((server, true)) if *server == browser.server_id => {}
-            _ => return None,
+        if !self.reports_available() {
+            return None;
         }
         let state = &self.report;
         let message = |m| Message::Report(m);

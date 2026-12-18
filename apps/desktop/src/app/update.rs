@@ -306,6 +306,10 @@ impl App {
                 }
             },
             Message::HideUpdateBar => self.update_bar = false,
+            Message::DismissDevNotice => {
+                self.settings.dev_notice_dismissed = true;
+                self.save_settings();
+            }
             Message::RestartForUpdate => {
                 crate::updater::restart_after_exit();
                 return window::latest().and_then(|id| Task::done(Message::CloseRequested(id)));

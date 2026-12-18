@@ -486,6 +486,14 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "nav.about" => ("O aplikacji", "About"),
         "about.version" => ("Wersja", "Version"),
+        "about.dev_notice" => (
+            "LisekMovie jest wciąż rozwijany, więc mogą zdarzać się błędy. Jeśli coś nie działa, zgłoś to przez „Zgłoś problem” albo daj znać administratorowi serwera.",
+            "LisekMovie is still in active development, so bugs can happen. If something does not work, use \"Report a problem\" or tell your server's administrator.",
+        ),
+        "dev_notice.bar" => (
+            "LisekMovie jest wciąż rozwijany i mogą zdarzać się błędy. Dziękujemy za cierpliwość i zgłaszanie problemów!",
+            "LisekMovie is still in active development and bugs can happen. Thanks for your patience and for reporting problems!",
+        ),
         "about.privacy" => (
             "Aplikacja łączy się wyłącznie z wybranym serwerem i z GitHubem, by sprawdzać aktualizacje (można wyłączyć w ustawieniach). Brak telemetrii.",
             "The app connects only to the server you choose, and to GitHub to check for updates (can be turned off in the settings). No telemetry.",

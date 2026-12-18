@@ -39,6 +39,9 @@ impl App {
                 if let Some(book) = &self.book {
                     page = page.push(book.view(browser.image_cache()).map(Message::Book));
                 }
+                if let Some(bar) = self.dev_notice_bar() {
+                    page = page.push(bar);
+                }
                 if let Some(bar) = self.update_bar() {
                     page = page.push(bar);
                 }

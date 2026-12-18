@@ -198,6 +198,8 @@ pub enum Message {
     Screenshot(window::Screenshot),
     PlayerProbed(Result<String, String>),
     CloseAbout,
+    /// Close the "still in development" bar for good.
+    DismissDevNotice,
     CheckUpdates,
     Settings(crate::settings::Change),
     UpdateChecked(Box<Result<Option<Release>, ApiError>>),

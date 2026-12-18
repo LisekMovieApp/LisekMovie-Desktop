@@ -121,6 +121,8 @@ pub struct Settings {
     pub subtitle_size: u8,
     /// Box behind subtitles: 0 none, then 25, 50, 75, 100 % (1 to 4).
     pub subtitle_background: u8,
+    /// The "still in development" bar was closed by the user.
+    pub dev_notice_dismissed: bool,
 }
 
 /// Smallest and largest text size of the e-book reader.
@@ -143,6 +145,7 @@ impl Default for Settings {
             ui_language: UiLanguage::Auto,
             subtitle_size: 1,
             subtitle_background: 1,
+            dev_notice_dismissed: false,
         }
     }
 }
