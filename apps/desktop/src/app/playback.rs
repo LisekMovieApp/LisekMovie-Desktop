@@ -145,7 +145,11 @@ impl App {
             self.lang,
             client,
             request,
-            (self.width, self.height),
+            if self.minimized {
+                (0.0, 0.0)
+            } else {
+                (self.width, self.height)
+            },
             &self.settings,
         );
         self.screen = Screen::Watch(Box::new(watch));
@@ -242,7 +246,11 @@ impl App {
             self.lang,
             request,
             &path,
-            (self.width, self.height),
+            if self.minimized {
+                (0.0, 0.0)
+            } else {
+                (self.width, self.height)
+            },
             &self.settings,
         );
         self.screen = Screen::Watch(Box::new(watch));

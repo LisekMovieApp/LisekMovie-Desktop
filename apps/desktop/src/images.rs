@@ -38,6 +38,19 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// 160 MiB holds about 400 posters, the count this limit replaced.
 const MEMORY_LIMIT: usize = 160 * 1024 * 1024;
 
+fn artwork_budget(ram: Option<u64>) -> usize {
+    match ram {
+        Some(bytes) if bytes <= 4 << 30 => 96 * 1024 * 1024,
+        Some(bytes) if bytes <= 8 << 30 => 128 * 1024 * 1024,
+        _ => MEMORY_LIMIT,
+    }
+}
+
+// Bound compressed buffers as well as decoded pixels. A permit is held
+// until the decoder finishes, even for fresh files read from disk.
+const IN_FLIGHT: usize = 8;
+static LOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(IN_FLIGHT);
+
 /// Size of the disk cache of all servers together, at most. When it grows
 /// past this, the copies downloaded or revalidated longest ago go first,
 /// down to [`DISK_TRIM_TO`]. 3000 full-size posters alone take 0.6-1.5 GB.
@@ -274,7 +287,7 @@ impl Images {
             handles: HashMap::new(),
             order: VecDeque::new(),
             bytes: 0,
-            limit: MEMORY_LIMIT,
+            limit: artwork_budget(crate::system::total_memory()),
             pending: HashSet::new(),
             failed: HashMap::new(),
         }
@@ -407,6 +420,12 @@ impl Meta {
 }
 
 async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBuf>) -> Loaded {
+    let Ok(_permit) = LOADS.acquire().await else {
+        return Loaded {
+            path,
+            picture: Err(Failure::Temporary),
+        };
+    };
     let picture = match fetch(&client, source(&path), shape.copy_width(), file.as_deref()).await {
         Ok(bytes) => decode_off_thread(bytes, shape)
             .await
@@ -416,6 +435,21 @@ async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBu
     Loaded { path, picture }
 }
 
+/// Run filesystem probes and warm-cache reads off the async executor.
+fn lookup_cached(file: &Path) -> Result<Vec<u8>, Meta> {
+    let age = std::fs::metadata(file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .ok_or_else(Meta::default)?;
+    if age < FRESH_FOR
+        && let Ok(bytes) = std::fs::read(file)
+    {
+        return Ok(bytes);
+    }
+    Err(Meta::read(file))
+}
+
 /// The image bytes: from the disk cache, revalidated, or downloaded.
 async fn fetch(
     client: &ApiClient,
@@ -423,20 +457,17 @@ async fn fetch(
     width: Option<u32>,
     file: Option<&Path>,
 ) -> Result<Vec<u8>, Failure> {
-    let cached = file.and_then(|f| {
-        let age = std::fs::metadata(f)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| SystemTime::now().duration_since(t).ok())?;
-        Some((f, age))
-    });
-    if let Some((f, age)) = cached
-        && age < FRESH_FOR
-        && let Ok(bytes) = std::fs::read(f)
-    {
-        return Ok(bytes);
-    }
-    let meta = cached.map(|(f, _)| Meta::read(f)).unwrap_or_default();
+    let disk_path = file.map(Path::to_owned);
+    let lookup = match disk_path {
+        None => Err(Meta::default()),
+        Some(path) => tokio::task::spawn_blocking(move || lookup_cached(&path))
+            .await
+            .unwrap_or_else(|_| Err(Meta::default())),
+    };
+    let meta = match lookup {
+        Ok(bytes) => return Ok(bytes),
+        Err(meta) => meta,
+    };
     // A server with picture copies (Faza 41) sends one near the shown size.
     let response = match width {
         Some(width) => {
@@ -461,30 +492,46 @@ async fn fetch(
             etag,
             last_modified,
         }) => {
-            if let Some(f) = file {
+            let Some(path) = file.map(Path::to_owned) else {
+                return Ok(bytes);
+            };
+            tokio::task::spawn_blocking(move || {
                 save(
-                    f,
+                    &path,
                     &bytes,
                     &Meta {
                         etag,
                         last_modified,
                     },
                 );
-            }
-            Ok(bytes)
+                bytes
+            })
+            .await
+            .map_err(|_| Failure::Temporary)
         }
-        Ok(ImageResponse::NotModified) => {
-            let f = file.ok_or(Failure::Temporary)?;
-            touch(f);
-            std::fs::read(f).map_err(|_| Failure::Temporary)
-        }
+        Ok(ImageResponse::NotModified) => read_previous(file, true).await.ok_or(Failure::Temporary),
         Err(error) => {
             tracing::debug!(?error, "image not loaded");
             // Offline: an old copy is better than nothing.
-            file.and_then(|f| std::fs::read(f).ok())
+            read_previous(file, false)
+                .await
                 .ok_or(Failure::from_kind(error.kind()))
         }
     }
+}
+
+async fn read_previous(file: Option<&Path>, validated: bool) -> Option<Vec<u8>> {
+    let path = file?.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).ok()?;
+        if validated {
+            touch(&path);
+        }
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn save(file: &Path, bytes: &[u8], meta: &Meta) {
@@ -618,6 +665,14 @@ mod tests {
     }
 
     #[test]
+    fn budget_keeps_headroom_on_small_machines() {
+        assert_eq!(artwork_budget(Some(4 << 30)), 96 << 20);
+        assert_eq!(artwork_budget(Some(8 << 30)), 128 << 20);
+        assert_eq!(artwork_budget(Some(16 << 30)), MEMORY_LIMIT);
+        assert_eq!(artwork_budget(None), MEMORY_LIMIT);
+    }
+
+    #[test]
     fn memory_limit_counts_bytes() {
         let picture = |width, height| Picture {
             handle: Handle::from_rgba(width, height, vec![0; (width * height * 4) as usize]),
@@ -688,8 +743,17 @@ mod tests {
             etag: Some("\"v1\"".into()),
             last_modified: None,
         };
-        meta.write(&file);
+        assert_eq!(lookup_cached(&file), Err(Meta::default()));
+        save(&file, b"poster", &meta);
+        assert_eq!(lookup_cached(&file), Ok(b"poster".to_vec()));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - FRESH_FOR - Duration::from_secs(5))
+            .unwrap();
         assert_eq!(Meta::read(&file), meta);
+        assert_eq!(lookup_cached(&file), Err(meta));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

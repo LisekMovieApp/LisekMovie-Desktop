@@ -417,7 +417,7 @@ impl MpvPlayer {
     }
 
     /// Size (physical pixels) of the area the video is shown in. The next
-    /// frame is drawn at this size.
+    /// frame is drawn at this size. Zero size suspends drawing until restored.
     pub fn set_video_size(&self, width: u32, height: u32) {
         if let Some(video) = &self.video {
             video.set_size(width, height);
@@ -915,10 +915,15 @@ impl VideoThread {
     }
 
     fn set_size(&self, width: u32, height: u32) {
-        let size = fit_frame(width, height);
+        let size = if width == 0 || height == 0 {
+            (0, 0)
+        } else {
+            fit_frame(width, height)
+        };
         let mut state = self.shared.lock();
         if state.size != size {
             state.size = size;
+            state.frame = None;
             state.resized = true;
             drop(state);
             self.shared.wake.notify_one();
@@ -990,6 +995,24 @@ fn render_loop(core: &Core, context: RenderContext, shared: &VideoShared, notify
             state.size
         };
 
+        if size == (0, 0) {
+            // Keep mpv's presentation clock running without allocating an
+            // invisible software surface or waking Iced for every frame.
+            let mut skip: c_int = 1;
+            let mut params = [
+                MpvRenderParam {
+                    kind: ffi::RENDER_PARAM_SKIP_RENDERING,
+                    data: (&raw mut skip).cast(),
+                },
+                MpvRenderParam {
+                    kind: ffi::RENDER_PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            // SAFETY: render thread owns context, skip lives through this call.
+            unsafe { (core.api.render_context_render)(context, params.as_mut_ptr()) };
+            continue;
+        }
         let (width, height) = size;
         let stride = width as usize * 4;
         let mut pixels = vec![0u8; stride * height as usize];
@@ -1026,6 +1049,9 @@ fn render_loop(core: &Core, context: RenderContext, shared: &VideoShared, notify
         make_opaque(&mut pixels);
         {
             let mut state = shared.lock();
+            if state.size != size {
+                continue;
+            }
             state.serial += 1;
             state.frame = Some(VideoFrame {
                 width,
