@@ -77,6 +77,9 @@ pub enum Shape {
     Square,
 }
 
+/// Widest backdrop kept (5120: 5K2K ultrawide at 100 %).
+const BACKDROP_MAX_W: u32 = 5120;
+
 /// Width / height of a backdrop box.
 pub const BACKDROP_ASPECT: f32 = 2.4;
 
@@ -102,6 +105,23 @@ pub fn set_scale_factor(scale: f32) {
     }
 }
 
+/// Window width in physical pixels (0 until known). A backdrop fills the
+/// window's width: on a 21:9 screen (3440 px) a 1920 px copy is stretched.
+static WINDOW_PX: AtomicU32 = AtomicU32::new(0);
+
+/// Records the window's width in logical pixels (times the scale factor
+/// gives the pixels a backdrop needs).
+pub fn set_window_width(logical: f32) {
+    if logical.is_finite() && logical > 0.0 {
+        let px = (logical * scale_factor()).round() as u32;
+        WINDOW_PX.fetch_max(px, Ordering::Relaxed);
+    }
+}
+
+fn window_px() -> u32 {
+    WINDOW_PX.load(Ordering::Relaxed)
+}
+
 fn scale_factor() -> f32 {
     SCALE_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
 }
@@ -122,7 +142,17 @@ impl Shape {
 
     /// (aspect ratio, maximum width, maximum height) at the current scale.
     fn target(self) -> (Option<f32>, u32, u32) {
-        self.target_at(scale_factor())
+        let (aspect, w, h) = self.target_at(scale_factor());
+        if self != Shape::Backdrop {
+            return (aspect, w, h);
+        }
+        // As wide as the window (ultrawide screens), never past 4K + some.
+        let wide = window_px().clamp(w, BACKDROP_MAX_W);
+        if wide > w {
+            let grown = (wide as f32 / BACKDROP_ASPECT).round() as u32;
+            return (aspect, wide, grown);
+        }
+        (aspect, w, h)
     }
 
     /// (aspect ratio, maximum width, maximum height) for a screen with the
@@ -136,9 +166,9 @@ impl Shape {
             Shape::Square => (Some(1.0), 360, 360),
         };
         let scale = scale.clamp(1.0, MAX_SCALE);
-        // A backdrop is never kept wider than a 4K screen.
+        // A backdrop is never kept wider than BACKDROP_MAX_W.
         let cap = if self == Shape::Backdrop {
-            3840.0 / w as f32
+            BACKDROP_MAX_W as f32 / w as f32
         } else {
             MAX_SCALE
         };
@@ -839,7 +869,7 @@ mod tests {
         // A 200 % screen keeps twice the pixels; backdrops stop at 4K.
         assert_eq!(Shape::Poster.copy_width_at(2.0), Some(520));
         assert_eq!(Shape::Wide.target_at(1.5), (Some(16.0 / 9.0), 660, 372));
-        assert_eq!(Shape::Backdrop.target_at(3.0).1, 3840);
+        assert_eq!(Shape::Backdrop.target_at(3.0).1, 5120);
         assert_eq!(Shape::Poster.copy_width_at(0.5), Some(260));
         // Sizes and the original are separate files.
         assert_ne!(disk_name("/a", Some(440)), disk_name("/a", None));

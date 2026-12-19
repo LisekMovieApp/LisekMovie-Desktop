@@ -445,6 +445,7 @@ impl App {
                 // Windows reports a minimized window as 0 x 0.
                 self.minimized = size.width <= 0.0 || size.height <= 0.0;
                 if !self.minimized {
+                    crate::images::set_window_width(size.width);
                     self.width = size.width;
                     self.height = size.height;
                 }
@@ -458,7 +459,10 @@ impl App {
                     browser.height = size.height;
                 }
             }
-            Message::ScaleFactor(scale) => crate::images::set_scale_factor(scale),
+            Message::ScaleFactor(scale) => {
+                crate::images::set_scale_factor(scale);
+                crate::images::set_window_width(self.width);
+            }
             Message::Focus(_, true) => return self.update_inner(Message::Minimized(false)),
             Message::Focus(id, false) => {
                 return window::is_minimized(id)
