@@ -223,6 +223,10 @@ pub enum Message {
     /// Download several episodes (the rest of a season).
     DownloadAll(Vec<crate::downloads::Request>),
     OpenDownloads,
+    /// A row of cards moved: its key, offset, furthest offset and width.
+    RowScrolled(String, f32, f32, f32),
+    /// The `<` (-1) or `>` (1) arrow of a row of cards was pressed.
+    RowPage(String, f32),
     // Navigation.
     Home,
     Back,
@@ -330,9 +334,19 @@ pub struct Browser {
     compact: bool,
     /// Items with a download: `true` when complete (set by the app).
     pub downloaded: HashMap<String, bool>,
+    /// Where each row of cards is scrolled to (by row key), for its arrows.
+    rows: HashMap<String, RowScroll>,
     /// A page failed for a reason that may pass (network, restarting
     /// server): it is loaded again on its own after [`AUTO_RETRY`].
     auto_retry: bool,
+}
+
+/// Scroll position of a row of cards (see `widgets::carousel`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RowScroll {
+    pub x: f32,
+    pub max: f32,
+    pub width: f32,
 }
 
 /// Wait before loading a failed page again by itself.
@@ -394,6 +408,7 @@ impl Browser {
             hero_paused: false,
             compact: false,
             downloaded: HashMap::new(),
+            rows: HashMap::new(),
         };
         let libraries = {
             let client = browser.client.clone();

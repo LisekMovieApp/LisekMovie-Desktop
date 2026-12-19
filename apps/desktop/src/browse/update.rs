@@ -6,12 +6,13 @@ use iced::{Subscription, Task};
 use lisek_core::{ApiError, ErrorKind, FlagsUpdate, LibraryQuery};
 
 use super::home::hero_items;
-use super::widgets::{error_text, person_image, to_top};
+use super::widgets::{self, error_text, person_image, to_top};
 use super::{
-    Browser, HERO_ROTATE, ItemExtras, Load, Message, Page, SEARCH_DELAY, SEARCH_INPUT,
+    Browser, HERO_ROTATE, ItemExtras, Load, Message, Page, RowScroll, SEARCH_DELAY, SEARCH_INPUT,
     SEARCH_LIMIT, SearchState,
 };
 use crate::images::Shape;
+use lisek_ui::theme::tokens::space as gap;
 
 impl Browser {
     // ---- update ------------------------------------------------------------
@@ -247,6 +248,24 @@ impl Browser {
                     self.go(Page::Books(Box::new(page))),
                     task.map(Message::Books),
                 ])
+            }
+            Message::RowScrolled(key, x, max, width) => {
+                self.rows.insert(key, RowScroll { x, max, width });
+                Task::none()
+            }
+            Message::RowPage(key, direction) => {
+                // Web Carousel: 90 % of the visible width per press.
+                let width = self
+                    .rows
+                    .get(&key)
+                    .map_or(self.width - 2.0 * gap::S8, |row| row.width);
+                operation::scroll_by(
+                    widgets::row_id(&key),
+                    operation::AbsoluteOffset {
+                        x: direction * width * 0.9,
+                        y: 0.0,
+                    },
+                )
             }
             Message::OpenSearch => {
                 if matches!(self.page, Page::Search(_)) {

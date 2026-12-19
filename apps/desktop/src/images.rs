@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::Task;
@@ -79,25 +80,71 @@ pub enum Shape {
 /// Width / height of a backdrop box.
 pub const BACKDROP_ASPECT: f32 = 2.4;
 
+/// Display scale factor (Windows "Scale", HiDPI) in thousandths. Kept sizes
+/// grow with it: a 160 px card on a 200 % screen is 320 pixels wide, and a
+/// picture kept for 100 % would be stretched and look blurry there.
+static SCALE_MILLI: AtomicU32 = AtomicU32::new(1000);
+
+/// Largest scale factor sizes follow (memory grows with its square).
+const MAX_SCALE: f32 = 3.0;
+
+/// Records the window's scale factor; pictures loaded from now on are kept
+/// at that density.
+pub fn set_scale_factor(scale: f32) {
+    let scale = if scale.is_finite() {
+        scale.clamp(1.0, MAX_SCALE)
+    } else {
+        1.0
+    };
+    let milli = (scale * 1000.0).round() as u32;
+    if SCALE_MILLI.swap(milli, Ordering::Relaxed) != milli {
+        tracing::debug!(scale, "image density");
+    }
+}
+
+fn scale_factor() -> f32 {
+    SCALE_MILLI.load(Ordering::Relaxed) as f32 / 1000.0
+}
+
 impl Shape {
     /// The width of the server's copy to ask for (`?w=`): the kept size;
     /// `None` for backdrops, shown nearly full screen (the original).
     fn copy_width(self) -> Option<u32> {
+        self.copy_width_at(scale_factor())
+    }
+
+    fn copy_width_at(self, scale: f32) -> Option<u32> {
         match self {
             Shape::Backdrop => None,
-            other => Some(other.target().1),
+            other => Some(other.target_at(scale).1),
         }
     }
 
-    /// (aspect ratio, maximum width, maximum height).
+    /// (aspect ratio, maximum width, maximum height) at the current scale.
     fn target(self) -> (Option<f32>, u32, u32) {
-        match self {
+        self.target_at(scale_factor())
+    }
+
+    /// (aspect ratio, maximum width, maximum height) for a screen with the
+    /// given scale factor. The sizes at 1.0 are about 1.5x the box.
+    fn target_at(self, scale: f32) -> (Option<f32>, u32, u32) {
+        let (aspect, w, h) = match self {
             Shape::Poster => (Some(2.0 / 3.0), 260, 390),
             Shape::Wide => (Some(16.0 / 9.0), 440, 248),
             Shape::Backdrop => (Some(BACKDROP_ASPECT), 1920, 800),
             Shape::Logo => (None, 720, 280),
             Shape::Square => (Some(1.0), 360, 360),
-        }
+        };
+        let scale = scale.clamp(1.0, MAX_SCALE);
+        // A backdrop is never kept wider than a 4K screen.
+        let cap = if self == Shape::Backdrop {
+            3840.0 / w as f32
+        } else {
+            MAX_SCALE
+        };
+        let scale = scale.min(cap);
+        let grow = |v: u32| (v as f32 * scale).round() as u32;
+        (aspect, grow(w), grow(h))
     }
 }
 
@@ -293,6 +340,12 @@ impl Images {
         }
     }
 
+    /// Memory budget: denser screens keep larger pictures, so the same
+    /// number of them takes more bytes (up to twice the base budget).
+    fn limit(&self) -> usize {
+        (self.limit as f32 * scale_factor().min(2.0)) as usize
+    }
+
     /// The image, when it is loaded.
     pub fn get(&self, path: &str) -> Option<&Picture> {
         self.handles.get(path)
@@ -332,8 +385,12 @@ impl Images {
             self.pending.insert(path.to_owned());
             let client = client.clone();
             let path = path.to_owned();
-            let file = self.dir.as_ref().map(|d| d.join(file_name(source(&path))));
-            tasks.push(Task::perform(load(client, path, shape, file), done));
+            let width = shape.copy_width();
+            let file = self
+                .dir
+                .as_ref()
+                .map(|d| d.join(disk_name(source(&path), width)));
+            tasks.push(Task::perform(load(client, path, shape, width, file), done));
         }
         Task::batch(tasks)
     }
@@ -350,7 +407,7 @@ impl Images {
                 }
                 self.order.push_back(loaded.path);
                 // The newest image always stays, even if it alone is over.
-                while self.bytes > self.limit && self.order.len() > 1 {
+                while self.bytes > self.limit() && self.order.len() > 1 {
                     let Some(oldest) = self.order.pop_front() else {
                         break;
                     };
@@ -389,6 +446,17 @@ fn file_name(path: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Cache file name of the copy of `path` kept at `width` (`None`: the
+/// original). Each size has its own file: a 440 px copy saved for a 16:9
+/// card must not be used for the same picture as a full-width backdrop, or
+/// for a larger kept size after the scale factor changes.
+fn disk_name(path: &str, width: Option<u32>) -> String {
+    match width {
+        Some(width) => file_name(&format!("{path}?keep={width}")),
+        None => file_name(path),
+    }
+}
+
 /// Validators saved next to a cached image.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Meta {
@@ -419,14 +487,20 @@ impl Meta {
     }
 }
 
-async fn load(client: ApiClient, path: String, shape: Shape, file: Option<PathBuf>) -> Loaded {
+async fn load(
+    client: ApiClient,
+    path: String,
+    shape: Shape,
+    width: Option<u32>,
+    file: Option<PathBuf>,
+) -> Loaded {
     let Ok(_permit) = LOADS.acquire().await else {
         return Loaded {
             path,
             picture: Err(Failure::Temporary),
         };
     };
-    let picture = match fetch(&client, source(&path), shape.copy_width(), file.as_deref()).await {
+    let picture = match fetch(&client, source(&path), width, file.as_deref()).await {
         Ok(bytes) => decode_off_thread(bytes, shape)
             .await
             .ok_or(Failure::Permanent),
@@ -762,6 +836,14 @@ mod tests {
         assert_eq!(Shape::Poster.copy_width(), Some(260));
         assert_eq!(Shape::Square.copy_width(), Some(360));
         assert_eq!(Shape::Backdrop.copy_width(), None);
+        // A 200 % screen keeps twice the pixels; backdrops stop at 4K.
+        assert_eq!(Shape::Poster.copy_width_at(2.0), Some(520));
+        assert_eq!(Shape::Wide.target_at(1.5), (Some(16.0 / 9.0), 660, 372));
+        assert_eq!(Shape::Backdrop.target_at(3.0).1, 3840);
+        assert_eq!(Shape::Poster.copy_width_at(0.5), Some(260));
+        // Sizes and the original are separate files.
+        assert_ne!(disk_name("/a", Some(440)), disk_name("/a", None));
+        assert_ne!(disk_name("/a", Some(440)), disk_name("/a", Some(880)));
         // With the server's steps: a 342 px poster copy, the backdrop as it is.
         let steps = [342, 500, 780, 1280];
         assert_eq!(

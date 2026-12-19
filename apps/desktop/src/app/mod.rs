@@ -187,6 +187,9 @@ pub enum Message {
     WindowReady(u64),
     Key(keyboard::Event),
     Resized(Size),
+    /// The display scale factor of the window (at start and when it moves
+    /// to another screen or the system setting changes).
+    ScaleFactor(f32),
     /// The window gained (`true`) or lost focus.
     Focus(window::Id, bool),
     /// Whether the window is minimized, asked when it loses focus.
@@ -363,7 +366,10 @@ impl App {
         let raw = window::latest()
             .and_then(window::raw_id::<Message>)
             .map(Message::WindowReady);
-        let size = Task::batch([size, raw]);
+        let scale = window::latest()
+            .and_then(window::scale_factor)
+            .map(Message::ScaleFactor);
+        let size = Task::batch([size, raw, scale]);
         let mut task = Task::batch([task, size]);
         if check_updates {
             task = Task::batch([task, Task::done(Message::CheckUpdates)]);
@@ -392,6 +398,9 @@ impl App {
             iced::event::listen_with(|event, _, id| match event {
                 iced::Event::Window(window::Event::Focused) => Some(Message::Focus(id, true)),
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Focus(id, false)),
+                iced::Event::Window(window::Event::Rescaled(scale)) => {
+                    Some(Message::ScaleFactor(scale))
+                }
                 _ => None,
             }),
         ];

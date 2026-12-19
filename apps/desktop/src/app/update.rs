@@ -458,6 +458,7 @@ impl App {
                     browser.height = size.height;
                 }
             }
+            Message::ScaleFactor(scale) => crate::images::set_scale_factor(scale),
             Message::Focus(_, true) => return self.update_inner(Message::Minimized(false)),
             Message::Focus(id, false) => {
                 return window::is_minimized(id)

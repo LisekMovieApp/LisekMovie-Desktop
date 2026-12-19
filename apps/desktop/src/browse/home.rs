@@ -9,9 +9,7 @@ use lisek_core::{HomeFeed, MediaItem, WatchState};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
-use super::widgets::{
-    bold, card_badge, carousel, clip_text, continue_image, fit_box, hero_button, tip,
-};
+use super::widgets::{bold, card_badge, clip_text, continue_image, fit_box, hero_button, tip};
 use super::{
     Browser, HERO_ITEMS, HERO_OVERLAP, HomeData, Load, Message, TOP_H, TOP_NUMERAL, TOP_W,
 };
@@ -53,7 +51,8 @@ impl Browser {
             rows = rows.push(
                 self.section(
                     self.t("home.row_continue"),
-                    carousel(
+                    self.carousel(
+                        "continue",
                         data.continue_watching
                             .iter()
                             .map(|entry| self.continue_card(entry)),
@@ -64,33 +63,39 @@ impl Browser {
         if !data.continue_listening.is_empty() {
             rows = rows.push(self.section(
                 self.t("home.row_continue_listening"),
-                carousel(data.continue_listening.iter().map(|b| {
-                    crate::books::book_card(
-                        &self.images,
-                        b.cover_url(),
-                        Shape::Square,
-                        &b.title,
-                        b.author.clone().unwrap_or_default(),
-                        b.fraction(),
-                        Message::OpenAudiobook(b.library_id.clone(), b.id.clone()),
-                    )
-                })),
+                self.carousel(
+                    "listening",
+                    data.continue_listening.iter().map(|b| {
+                        crate::books::book_card(
+                            &self.images,
+                            b.cover_url(),
+                            Shape::Square,
+                            &b.title,
+                            b.author.clone().unwrap_or_default(),
+                            b.fraction(),
+                            Message::OpenAudiobook(b.library_id.clone(), b.id.clone()),
+                        )
+                    }),
+                ),
             ));
         }
         if !data.continue_reading.is_empty() {
             rows = rows.push(self.section(
                 self.t("home.row_continue_reading"),
-                carousel(data.continue_reading.iter().map(|b| {
-                    crate::books::book_card(
-                        &self.images,
-                        b.cover_url(),
-                        Shape::Poster,
-                        &b.title,
-                        b.author.clone().unwrap_or_default(),
-                        b.progress(),
-                        Message::OpenEbook(b.library_id.clone(), b.id.clone()),
-                    )
-                })),
+                self.carousel(
+                    "reading",
+                    data.continue_reading.iter().map(|b| {
+                        crate::books::book_card(
+                            &self.images,
+                            b.cover_url(),
+                            Shape::Poster,
+                            &b.title,
+                            b.author.clone().unwrap_or_default(),
+                            b.progress(),
+                            Message::OpenEbook(b.library_id.clone(), b.id.clone()),
+                        )
+                    }),
+                ),
             ));
         }
         // Same order as the web home page.
@@ -310,10 +315,8 @@ impl Browser {
         title: String,
         items: &'a [MediaItem],
     ) -> Element<'a, Message> {
-        self.section(
-            title,
-            carousel(items.iter().map(|item| self.poster_card(item))),
-        )
+        let row = self.carousel(&title, items.iter().map(|item| self.poster_card(item)));
+        self.section(title, row)
     }
 
     /// A row of 16:9 cards (web `MediaRow`).
@@ -322,10 +325,8 @@ impl Browser {
         title: String,
         items: &'a [MediaItem],
     ) -> Element<'a, Message> {
-        self.section(
-            title,
-            carousel(items.iter().map(|item| self.wide_card(item))),
-        )
+        let row = self.carousel(&title, items.iter().map(|item| self.wide_card(item)));
+        self.section(title, row)
     }
 
     /// Top 10: posters with large outlined gold numerals behind their left
@@ -333,7 +334,8 @@ impl Browser {
     fn top10_row<'a>(&'a self, items: &'a [MediaItem]) -> Element<'a, Message> {
         self.section(
             self.t("home.row_top10"),
-            carousel(
+            self.carousel(
+                "top10",
                 items
                     .iter()
                     .enumerate()

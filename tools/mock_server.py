@@ -273,7 +273,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"interval_seconds": 2, "width": 160, "height": 90, "columns": 5, "rows": 5,
                                    "count": 25, "sheets": [f"/api/media/{m.group(1)}/trickplay/0"]})
         if path == "/api/home":
-            return self.send_json({"hero": FILM, "top10": [FILM, SERIES], "recently_added": [FILM, SERIES], "recommended": [], "popular": []})
+            # MOCK_ROW_ITEMS=N fills "recently added" with N cards (rows wider than the window).
+            recent = [FILM, SERIES] * max(1, int(os.environ.get("MOCK_ROW_ITEMS", "2")) // 2)
+            return self.send_json({"hero": FILM, "top10": [FILM, SERIES], "recently_added": recent, "recommended": [], "popular": []})
         if path == "/api/me/list":
             ids = [k for k, v in RESUME.items() if v > 0] + [k for k, f in FLAGS.items() if f["favorite"] and RESUME.get(k, 0) <= 0]
             return self.send_json([

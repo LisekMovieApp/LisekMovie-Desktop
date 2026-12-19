@@ -12,8 +12,8 @@ use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
 use super::widgets::{
-    audio_label, carousel, chip, clip_text, episode_request, fit_box, format_runtime, info_chip,
-    initials, progress_bar, round_action, subtitle_label, tip,
+    audio_label, chip, clip_text, episode_request, fit_box, format_runtime, info_chip, initials,
+    progress_bar, round_action, subtitle_label, tip,
 };
 use super::{
     BAND_H, Browser, Choice, DETAIL_OVERLAP, DETAIL_POSTER_H, DETAIL_POSTER_W, ItemState, Load,
@@ -729,7 +729,7 @@ impl Browser {
                 )
                 .into()
         });
-        self.section(self.t("people.cast_title"), carousel(cards))
+        self.section(self.t("people.cast_title"), self.carousel("cast", cards))
     }
 
     fn chapters_row<'a>(
@@ -765,6 +765,9 @@ impl Browser {
             }))
             .into()
         });
-        self.section(self.t("item.chapters").to_owned(), carousel(cards))
+        self.section(
+            self.t("item.chapters").to_owned(),
+            self.carousel("chapters", cards),
+        )
     }
 }

@@ -45,19 +45,113 @@ pub(super) fn centered<'a>(
         .into()
 }
 
-pub(super) fn carousel<'a>(
-    cards: impl Iterator<Item = Element<'a, Message>>,
-) -> Element<'a, Message> {
-    scrollable(Row::with_children(cards).spacing(gap::S2))
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .scroller_width(4)
-                .margin(2),
-        ))
-        .style(style::scrollable)
-        .spacing(gap::S2)
-        .width(Length::Fill)
+/// Id of the scrollable of the row of cards with this key.
+pub(super) fn row_id(key: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("row:{key}"))
+}
+
+/// Width of a row's `<` / `>` strip (web Carousel `md:w-14`).
+const ARROW_STRIP: f32 = 56.0;
+
+impl super::Browser {
+    /// A horizontal row of cards with `<` / `>` buttons at its edges instead
+    /// of a scrollbar (web `Carousel`). The arrows show while the pointer is
+    /// over the row, each only when there is more to see on its side, and
+    /// move the row by 90 % of its width. `key` names the row on its page.
+    pub(super) fn carousel<'a>(
+        &self,
+        key: &str,
+        cards: impl Iterator<Item = Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let owned = key.to_owned();
+        let list = scrollable(Row::with_children(cards).spacing(gap::S2))
+            .id(row_id(key))
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
+            ))
+            .on_scroll(move |viewport| {
+                let (bounds, content) = (viewport.bounds(), viewport.content_bounds());
+                Message::RowScrolled(
+                    owned.clone(),
+                    viewport.absolute_offset().x,
+                    (content.width - bounds.width).max(0.0),
+                    bounds.width,
+                )
+            })
+            .width(Length::Fill);
+        // Before the row reports its size: at the start, more to the right.
+        let state = self.rows.get(key).copied();
+        let more_left = state.is_some_and(|row| row.x > 1.0);
+        let more_right = state.is_none_or(|row| row.x < row.max - 1.0);
+        let arrows = row![
+            arrow(key, -1.0, more_left),
+            Space::new().width(Length::Fill),
+            arrow(key, 1.0, more_right),
+        ]
+        .height(Length::Fill);
+        iced::widget::hover(list, arrows)
+    }
+}
+
+/// One edge arrow of a carousel, or an empty strip the pointer passes through.
+fn arrow<'a>(key: &str, direction: f32, shown: bool) -> Element<'a, Message> {
+    if !shown {
+        return Space::new()
+            .width(Length::Fixed(ARROW_STRIP))
+            .height(Length::Fill)
+            .into();
+    }
+    let glyph = if direction < 0.0 {
+        Icon::ChevronLeft
+    } else {
+        Icon::ChevronRight
+    };
+    let chevron = iced::widget::svg(glyph.handle())
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(32.0))
+        .style(|_, status| iced::widget::svg::Style {
+            color: Some(match status {
+                iced::widget::svg::Status::Hovered => color::GOLD,
+                iced::widget::svg::Status::Idle => color::TEXT_STRONG,
+            }),
+        });
+    // Base colour fading to clear towards the row (web `from-base/90`).
+    let angle = if direction < 0.0 {
+        iced::Radians(std::f32::consts::FRAC_PI_2)
+    } else {
+        iced::Radians(-std::f32::consts::FRAC_PI_2)
+    };
+    let fade = iced::gradient::Linear::new(angle)
+        .add_stop(
+            0.0,
+            iced::Color {
+                a: 0.9,
+                ..color::BASE
+            },
+        )
+        .add_stop(
+            0.5,
+            iced::Color {
+                a: 0.5,
+                ..color::BASE
+            },
+        )
+        .add_stop(
+            1.0,
+            iced::Color {
+                a: 0.0,
+                ..color::BASE
+            },
+        );
+    button(container(chevron).center(Length::Fill))
+        .width(Length::Fixed(ARROW_STRIP))
+        .height(Length::Fill)
+        .padding(0)
+        .style(move |_, _| button::Style {
+            background: Some(iced::Background::Gradient(fade.into())),
+            ..button::Style::default()
+        })
+        .on_press(Message::RowPage(key.to_owned(), direction))
         .into()
 }
 
