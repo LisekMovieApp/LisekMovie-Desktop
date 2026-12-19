@@ -646,7 +646,12 @@ impl Watch {
         }
         // Hides the controls and drives the next-episode countdown and
         // reconnection attempts.
-        if !minimized || self.next_deadline.is_some() || self.reconnect.is_some() {
+        if !minimized
+            || self.next_deadline.is_some()
+            || self.reconnect.is_some()
+            || (self.session.is_some()
+                && (self.status.buffering || self.status.state == PlaybackState::Loading))
+        {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         }
         Subscription::batch(subs)
@@ -790,6 +795,8 @@ impl Watch {
                 {
                     return self.reconnect_now();
                 }
+                // A buffering event may arrive within the initial grace period and never repeat.
+                self.track_stall();
                 if let Some(task) = self.check_stall(now) {
                     return task;
                 }
@@ -1070,15 +1077,22 @@ impl Watch {
     /// Notes when playback stops to fill the buffer (not after a start or
     /// seek, and not when paused).
     fn track_stall(&mut self) {
-        let playing = !self.status.paused && !self.status.ended && self.session.is_some();
-        let stalled = self.status.buffering && playing;
+        let playing =
+            !self.status.paused && !self.status.ended && self.session.is_some() && !self.finished;
+        // A stream that never starts (no first frame) is watched too, so a
+        // hung start ends in a reconnect; only real stalls count towards
+        // lowering the quality.
+        let opening = self.status.state == PlaybackState::Loading;
+        let stalled = (self.status.buffering || opening) && playing;
         match (stalled, self.stall_since) {
             (true, None) if self.settled_from.elapsed() >= SETTLE_TIME => {
                 let now = Instant::now();
                 self.stall_since = Some(now);
                 self.stalls
                     .retain(|t| now.duration_since(*t) < STALL_WINDOW);
-                self.stalls.push(now);
+                if !opening {
+                    self.stalls.push(now);
+                }
             }
             (false, Some(_)) => self.stall_since = None,
             _ => {}
@@ -1088,10 +1102,21 @@ impl Watch {
     /// Lowers the quality after repeated or long stalls; a stall that does
     /// not end is treated as a lost connection.
     fn check_stall(&mut self, now: Instant) -> Option<Task<Message>> {
+        if self.is_offline() || self.session.is_none() || self.finished {
+            return None;
+        }
         let since = self.stall_since?;
-        let stalled_for = now.duration_since(since);
+        let stalled_for = now.saturating_duration_since(since);
         if stalled_for >= DEAD_STALL && self.reconnect.is_none() {
             return Some(self.begin_reconnect());
+        }
+        self.stalls
+            .retain(|t| now.saturating_duration_since(*t) < STALL_WINDOW);
+        // A slow start (the server may still be starting a transcode) is
+        // not a reason to lower the quality; the dead-stall reconnect above
+        // still covers a start that never comes.
+        if self.status.state == PlaybackState::Loading {
+            return None;
         }
         let repeated = self.stalls.len() >= STALLS_TO_LOWER;
         if (repeated || stalled_for >= LONG_STALL)
@@ -1115,11 +1140,14 @@ impl Watch {
 
     /// Whether the stream ended well before the media's end.
     fn stopped_early(&self) -> bool {
-        let duration = self.known_duration();
-        match self.last_position {
-            Some(at) if !duration.is_zero() => at + EARLY_END_MARGIN < duration,
-            _ => false,
-        }
+        let duration = self
+            .session
+            .as_ref()
+            .and_then(|s| s.duration_seconds)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(Duration::from_secs_f64)
+            .unwrap_or_else(|| self.known_duration());
+        premature_end(self.last_position, duration)
     }
 
     /// The next quality down, if the player may change it on its own.
@@ -1526,6 +1554,7 @@ impl Watch {
             self.show_notice(self.t("player.reconnected").to_owned());
         }
         self.settled_from = Instant::now();
+        self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
         tracing::info!(
             mode = %session.mode,
             hls = session.hls,
@@ -1635,7 +1664,7 @@ impl Watch {
         }
         self.status = player.status();
         self.track_stall();
-        if !self.status.ended && self.status.position.is_some() {
+        if !self.status.ended && self.session.is_some() && self.status.position.is_some() {
             self.last_position = self.status.position;
         }
         // A server stream that stops long before the end did not end: the
@@ -2730,9 +2759,22 @@ pub fn format_time(duration: Duration) -> String {
     }
 }
 
+fn premature_end(position: Option<Duration>, duration: Duration) -> bool {
+    position.is_some_and(|at| !duration.is_zero() && at.saturating_add(EARLY_END_MARGIN) < duration)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn premature_end_uses_last_position_and_margin() {
+        let duration = Duration::from_secs(120);
+        assert!(premature_end(Some(Duration::from_secs(20)), duration));
+        assert!(!premature_end(Some(Duration::from_secs(119)), duration));
+        assert!(!premature_end(None, duration));
+        assert!(!premature_end(Some(Duration::ZERO), Duration::ZERO));
+    }
 
     #[test]
     fn formats_time() {
