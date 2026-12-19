@@ -1,9 +1,9 @@
 # Proposal: in-app bug reports sent to the server
 
-Status: **proposal for the server** (`LisekMovie-app`). The desktop, Android and iOS clients
-already have the "Report a problem" screen. They show it only when the server lists the
-`bug_reports` feature in `GET /api/client/hello`, so nothing changes for users until the
-server has it.
+Status: **done on the server** (`LisekMovie-app` ab6ac22, 2026-12-19), with the admin page
+Admin -> Zgłoszenia in the web app. The desktop, Android and iOS clients show "Report a
+problem" once a server with that version lists the `bug_reports` feature in
+`GET /api/client/hello`.
 
 ## Why
 

@@ -153,6 +153,8 @@ so non-web clients don't need to read server code.
 
 ## P1-6. Bug reports from the apps (`POST /api/reports`)
 
+Done on the server in `LisekMovie-app` ab6ac22 (2026-12-19).
+
 Full proposal: [`BUG_REPORTS.md`](BUG_REPORTS.md). A signed-in user sends a description, a
 category, an optional picture and the end of the app's log; administrators read the reports
 in the web admin panel. The clients show "Report a problem" in Settings only when
