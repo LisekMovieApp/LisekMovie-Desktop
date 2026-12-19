@@ -17,6 +17,7 @@ mod music;
 mod reader;
 mod services;
 mod settings;
+mod stats;
 mod system;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod system_libs;

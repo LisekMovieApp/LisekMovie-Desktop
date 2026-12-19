@@ -29,6 +29,9 @@ use lisek_ui::{Icon, widget};
 
 use crate::app::api_error_text;
 use crate::i18n::{Lang, tr};
+use crate::stats::{
+    self, History, HistorySnapshot, Rating, Stats, StatsGroup, StatsLevel, StatsRow,
+};
 
 /// Controls hide after this long without mouse movement while playing.
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -83,7 +86,8 @@ pub enum Message {
     // Internal.
     Started(Box<Result<Started, ApiError>>),
     NextLoaded(Option<NextEpisode>),
-    ChaptersLoaded(Vec<lisek_core::Chapter>),
+    /// Chapters and the picture summary of the file (statistics).
+    DetailsLoaded(Vec<lisek_core::Chapter>, Option<String>),
     SeekChapter(f64),
     Reported(Box<Result<ProgressAck, ApiError>>),
     Player(PlayerEvent),
@@ -120,6 +124,8 @@ pub enum Message {
     SeekHoverEnd,
     /// Show or hide the playback statistics.
     ToggleStats,
+    /// The statistics switch of the settings menu: full panel or off.
+    ToggleStatsFromMenu,
     /// Try to start again after an error.
     Retry,
 }
@@ -285,9 +291,14 @@ pub struct Watch {
     last_position: Option<Duration>,
     /// A short message over the video and when it goes away.
     notice: Option<(String, Instant)>,
-    /// Playback statistics shown, and their lines (refreshed every tick).
-    stats: bool,
-    stats_lines: Vec<(&'static str, String)>,
+    /// Playback statistics: off, bar or full panel, and what they show
+    /// (refreshed every tick).
+    stats_level: StatsLevel,
+    stats: Option<Stats>,
+    /// The last minute of buffer and download speed, for the statistics.
+    stats_history: History,
+    /// The file's picture as the detail page names it ("4K HDR10 HEVC").
+    source_video: Option<String>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -425,8 +436,10 @@ impl Watch {
             settled_from: Instant::now(),
             last_position: None,
             notice: None,
-            stats: false,
-            stats_lines: Vec::new(),
+            stats_level: StatsLevel::Off,
+            stats: None,
+            stats_history: History::default(),
+            source_video: None,
         };
         watch.resize(size);
         watch.apply_subtitle_style();
@@ -496,8 +509,10 @@ impl Watch {
             settled_from: Instant::now(),
             last_position: None,
             notice: None,
-            stats: false,
-            stats_lines: Vec::new(),
+            stats_level: StatsLevel::Off,
+            stats: None,
+            stats_history: History::default(),
+            source_video: None,
         };
         watch.resize(size);
         watch.apply_subtitle_style();
@@ -766,8 +781,9 @@ impl Watch {
                 if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
                     self.notice = None;
                 }
-                if self.stats {
-                    self.stats_lines = self.collect_stats();
+                self.sample_history(now);
+                if self.stats_level != StatsLevel::Off {
+                    self.stats = self.collect_stats();
                 }
                 if let Some(Reconnect { at: Some(at), .. }) = self.reconnect
                     && now >= at
@@ -786,12 +802,19 @@ impl Watch {
                 Task::none()
             }
             Message::ToggleStats => {
-                self.stats = !self.stats;
-                self.stats_lines = if self.stats {
-                    self.collect_stats()
+                self.stats_level = self.stats_level.next();
+                self.stats = self.collect_stats();
+                Task::none()
+            }
+            Message::ToggleStatsFromMenu => {
+                // The full panel, seen once the menu closes.
+                self.stats_level = if self.stats_level == StatsLevel::Off {
+                    self.menu = None;
+                    StatsLevel::Full
                 } else {
-                    Vec::new()
+                    StatsLevel::Off
                 };
+                self.stats = self.collect_stats();
                 Task::none()
             }
             Message::Retry => {
@@ -863,8 +886,9 @@ impl Watch {
                 self.max_height = quality.max_height();
                 self.restart()
             }
-            Message::ChaptersLoaded(chapters) => {
+            Message::DetailsLoaded(chapters, video) => {
                 self.chapters = chapters;
+                self.source_video = video;
                 Task::none()
             }
             Message::SeekChapter(seconds) => {
@@ -1116,98 +1140,292 @@ impl Watch {
         self.notice = Some((text, Instant::now() + NOTICE_TIME));
     }
 
-    /// Lines of the statistics panel: what the server sends and how this
-    /// computer plays it.
-    fn collect_stats(&self) -> Vec<(&'static str, String)> {
-        let mut lines = Vec::new();
-        let prop = |name: &str| {
-            self.player
-                .as_ref()
-                .and_then(|p| p.property(name))
-                .filter(|v| !v.is_empty())
+    /// A mpv property, if set and not empty.
+    fn prop(&self, name: &str) -> Option<String> {
+        self.player
+            .as_ref()
+            .and_then(|p| p.property(name))
+            .filter(|v| !v.is_empty())
+    }
+
+    fn prop_f64(&self, name: &str) -> Option<f64> {
+        self.prop(name).and_then(|v| v.parse::<f64>().ok())
+    }
+
+    /// One sample a second of buffer and download speed, for the chart.
+    fn sample_history(&mut self, now: Instant) {
+        if self.player.is_none() || self.status.state != PlaybackState::Playing {
+            return;
+        }
+        let buffer = self.prop_f64("demuxer-cache-duration").unwrap_or(0.0) as f32;
+        let speed = self.prop_f64("cache-speed").unwrap_or(0.0) as f32 * 8.0;
+        self.stats_history.add(now, buffer, speed);
+    }
+
+    /// The statistics: the server's mode and why, then picture, sound and
+    /// network, each value with a rating where one makes sense.
+    fn collect_stats(&self) -> Option<Stats> {
+        if self.stats_level == StatsLevel::Off {
+            return None;
+        }
+        let (mode, mode_rating, short) = match &self.session {
+            Some(session) => match session.playback_mode() {
+                lisek_core::PlaybackMode::DirectPlay => (
+                    self.t("stats.direct"),
+                    Rating::Good,
+                    self.t("stats.short_direct"),
+                ),
+                lisek_core::PlaybackMode::Remux => (
+                    self.t("stats.remux"),
+                    Rating::Warn,
+                    self.t("stats.short_remux"),
+                ),
+                lisek_core::PlaybackMode::Transcode => (
+                    self.t("stats.transcode"),
+                    Rating::Bad,
+                    self.t("stats.short_transcode"),
+                ),
+            },
+            None if self.is_offline() => (
+                self.t("stats.offline"),
+                Rating::Good,
+                self.t("stats.offline"),
+            ),
+            None => return None,
         };
-        if let Some(session) = &self.session {
-            let mode = match session.playback_mode() {
-                lisek_core::PlaybackMode::DirectPlay => self.t("stats.direct"),
-                lisek_core::PlaybackMode::Remux => self.t("stats.remux"),
-                lisek_core::PlaybackMode::Transcode => self.t("stats.transcode"),
+        let mut reasons: Vec<String> = Vec::new();
+        for code in self.session.iter().flat_map(|s| s.reasons.iter()) {
+            let text = stats::reason_key(code)
+                .map(|key| self.t(key).to_owned())
+                .unwrap_or_else(|| code.clone());
+            if !reasons.contains(&text) {
+                reasons.push(text);
+            }
+        }
+        let delivered = self.session.as_ref().map(|s| &s.delivered);
+        let row = |label: &'static str, value: String, rating: Option<Rating>| StatsRow {
+            label,
+            value,
+            rating,
+        };
+
+        // Picture: the file, what arrives, how it is decoded and how smoothly.
+        let mut picture = Vec::new();
+        let lowered = self.quality != self.chosen_quality;
+        let mut quality = quality_label(self.lang, self.quality);
+        if lowered {
+            quality = format!("{quality} ({})", self.t("stats.lowered"));
+        }
+        picture.push(row(
+            "player.quality",
+            quality,
+            lowered.then_some(Rating::Warn),
+        ));
+        if let Some(source) = &self.source_video {
+            picture.push(row("stats.source", source.clone(), None));
+        }
+        let size = self
+            .prop("video-params/w")
+            .zip(self.prop("video-params/h"))
+            .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
+        let mut arriving = None;
+        if let Some((w, h)) = size {
+            let mut line = [
+                stats::resolution_name(w, h),
+                self.prop("current-tracks/video/codec")
+                    .or_else(|| self.prop("video-format"))
+                    .map(|c| stats::codec_name(&c)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+            let hdr = matches!(
+                self.prop("video-params/gamma").as_deref(),
+                Some("pq" | "hlg")
+            );
+            let range = if hdr {
+                "HDR"
+            } else if delivered.is_some_and(|d| d.tone_mapped) {
+                self.t("stats.sdr_from_hdr")
+            } else {
+                "SDR"
             };
-            let mut line = mode.to_owned();
-            if !session.reasons.is_empty() {
-                line.push_str(&format!(" ({})", session.reasons.join(", ")));
+            line.push_str(&format!(" · {range}"));
+            if let Some(fps) = self
+                .prop_f64("container-fps")
+                .or_else(|| self.prop_f64("estimated-vf-fps"))
+                .filter(|f| *f > 0.0)
+            {
+                line.push_str(&format!(" · {}", stats::fps_name(fps)));
             }
-            lines.push(("stats.mode", line));
-            let d = &session.delivered;
-            let mut sent = format!("{} {}×{}", d.video_codec, d.width, d.height);
-            if d.tone_mapped {
-                sent.push_str(" · HDR→SDR");
-            }
-            if let Some(audio) = &d.audio_codec {
-                sent.push_str(&format!(" · {audio}"));
-                if let Some(ch) = d.audio_channels {
-                    sent.push_str(&format!(" {ch} ch"));
+            arriving = Some(line);
+        }
+        if let Some(line) = &arriving {
+            picture.push(row("stats.arriving", line.clone(), None));
+        }
+        let bitrate = self.prop_f64("video-bitrate").filter(|b| *b > 0.0);
+        if let Some(rate) = bitrate {
+            picture.push(row(
+                "stats.bitrate",
+                format!("{:.1} Mb/s", rate / 1e6),
+                None,
+            ));
+        }
+        picture.push(match self.prop("hwdec-current").as_deref() {
+            None | Some("no") => row(
+                "stats.decoder",
+                self.t("stats.software").to_owned(),
+                Some(Rating::Warn),
+            ),
+            Some(hw) => row(
+                "stats.decoder",
+                format!("{} ({hw})", self.t("stats.hardware")),
+                Some(Rating::Good),
+            ),
+        });
+        let dropped = self.prop_f64("frame-drop-count").unwrap_or(0.0)
+            + self.prop_f64("decoder-frame-drop-count").unwrap_or(0.0);
+        let frames = self.prop_f64("estimated-frame-number").unwrap_or(0.0);
+        if frames > 0.0 {
+            let share = dropped * 100.0 / frames.max(dropped);
+            picture.push(row(
+                "stats.dropped",
+                self.t("stats.dropped_of")
+                    .replace("{n}", &format!("{dropped:.0}"))
+                    .replace("{total}", &format!("{frames:.0}"))
+                    .replace("{share}", &format!("{share:.2}")),
+                Some(stats::dropped_rating(share)),
+            ));
+        } else {
+            picture.push(row("stats.dropped", format!("{dropped:.0}"), None));
+        }
+
+        // Sound: the track picked in the file and what arrives.
+        let mut sound = Vec::new();
+        if let Some(session) = &self.session {
+            let picked = self.request.audio.or(session.selected_audio_stream_index);
+            let track = match picked {
+                Some(index) => session.audio_tracks.iter().find(|t| t.index == index),
+                None => session.audio_tracks.iter().find(|t| t.is_default),
+            };
+            if let Some(track) = track {
+                let mut parts = Vec::new();
+                let codec = [
+                    track.codec.as_deref().map(stats::codec_name),
+                    track
+                        .channels
+                        .and_then(|c| stats::channels_name(c.max(0) as u32)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+                if !codec.is_empty() {
+                    parts.push(codec);
+                }
+                if let Some(language) = track.language.as_deref().filter(|l| !l.is_empty()) {
+                    parts.push(language_name(self.lang, language));
+                }
+                if !parts.is_empty() {
+                    sound.push(row("stats.source", parts.join(" · "), None));
                 }
             }
-            lines.push(("stats.sent", sent));
-        } else if self.is_offline() {
-            lines.push(("stats.mode", self.t("stats.offline").to_owned()));
         }
-        let quality = if self.quality == self.chosen_quality {
-            quality_label(self.lang, self.quality)
-        } else {
-            format!(
-                "{} ({})",
-                quality_label(self.lang, self.quality),
-                self.t("stats.lowered")
-            )
-        };
-        lines.push(("player.quality", quality));
-        if let (Some(w), Some(h)) = (prop("video-params/w"), prop("video-params/h")) {
-            let mut video = format!("{}×{}", w, h);
-            if let Some(codec) = prop("video-format") {
-                video = format!("{codec} {video}");
+        if let Some(codec) = self.prop("audio-codec-name") {
+            let channels = self
+                .prop("audio-params/channel-count")
+                .and_then(|c| c.parse::<u32>().ok())
+                .and_then(stats::channels_name);
+            let line = [Some(stats::codec_name(&codec)), channels]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            sound.push(row("stats.arriving", line, None));
+        }
+
+        // Network: buffer ahead, download speed against the stream, stalls.
+        let mut network = Vec::new();
+        let playing = self.status.state == PlaybackState::Playing;
+        let buffer = self.prop_f64("demuxer-cache-duration");
+        if let Some(cache) = buffer {
+            network.push(row(
+                "stats.buffer",
+                format!("{cache:.1} s"),
+                Some(stats::buffer_rating(cache, playing)),
+            ));
+        }
+        let speed = self
+            .prop_f64("cache-speed")
+            .map(|b| b * 8.0)
+            .filter(|b| *b > 0.0);
+        if let Some(bits) = speed {
+            let mut line = format!("{:.1} Mb/s", bits / 1e6);
+            if let Some(needed) = bitrate {
+                line.push_str(&format!(
+                    " {}",
+                    self.t("stats.needed")
+                        .replace("{n}", &format!("{:.0}", (needed / 1e6).max(1.0)))
+                ));
             }
-            if let Some(fps) = prop("estimated-vf-fps").or_else(|| prop("container-fps"))
-                && let Ok(fps) = fps.parse::<f64>()
-            {
-                video.push_str(&format!(" @ {fps:.2} fps"));
-            }
-            if matches!(prop("video-params/gamma").as_deref(), Some("pq" | "hlg")) {
-                video.push_str(" · HDR");
-            }
-            lines.push(("stats.video", video));
+            network.push(row(
+                "stats.network",
+                line,
+                bitrate.map(|needed| stats::network_rating(bits, needed)),
+            ));
         }
-        let decoder = match prop("hwdec-current").as_deref() {
-            None | Some("no") => self.t("stats.software").to_owned(),
-            Some(hw) => format!("{} ({hw})", self.t("stats.hardware")),
-        };
-        lines.push(("stats.decoder", decoder));
-        let mbit = |v: String| {
-            v.parse::<f64>()
-                .ok()
-                .map(|b| format!("{:.1} Mb/s", b / 1e6))
-        };
-        if let Some(rate) = prop("video-bitrate").and_then(mbit) {
-            lines.push(("stats.bitrate", rate));
+        let stalls = self.stalls.len();
+        network.push(row(
+            "stats.stalls",
+            self.t("stats.stalls_value")
+                .replace("{n}", &stalls.to_string()),
+            Some(match stalls {
+                0 => Rating::Neutral,
+                1..STALLS_TO_LOWER => Rating::Warn,
+                _ => Rating::Bad,
+            }),
+        ));
+
+        let mut summary = vec![short.to_owned()];
+        if let Some(line) = &arriving {
+            summary.push(line.split(" · ").next().unwrap_or_default().to_owned());
         }
-        if let Some(audio) = prop("audio-codec-name") {
-            let ch = prop("audio-params/channel-count")
-                .map(|c| format!(" {c} ch"))
-                .unwrap_or_default();
-            lines.push(("stats.audio", format!("{audio}{ch}")));
+        if let Some(cache) = buffer {
+            summary.push(
+                self.t("stats.short_buffer")
+                    .replace("{n}", &format!("{cache:.0}")),
+            );
         }
-        if let Some(cache) = prop("demuxer-cache-duration").and_then(|v| v.parse::<f64>().ok()) {
-            let mut buffer = format!("{cache:.1} s");
-            if let Some(speed) = prop("cache-speed").and_then(|v| v.parse::<f64>().ok()) {
-                buffer.push_str(&format!(" · {:.1} Mb/s", speed * 8.0 / 1e6));
-            }
-            lines.push(("stats.buffer", buffer));
+        if let Some(bits) = speed {
+            summary.push(format!("{:.0} Mb/s", bits / 1e6));
         }
-        let dropped = prop("frame-drop-count").unwrap_or_else(|| "0".into());
-        let decoder_dropped = prop("decoder-frame-drop-count").unwrap_or_else(|| "0".into());
-        lines.push(("stats.dropped", format!("{dropped} / {decoder_dropped}")));
-        lines.push(("stats.stalls", self.stalls.len().to_string()));
-        lines
+        summary.push(
+            self.t("stats.short_dropped")
+                .replace("{n}", &format!("{dropped:.0}")),
+        );
+
+        Some(Stats {
+            mode: mode.to_owned(),
+            mode_rating,
+            reasons: (!reasons.is_empty()).then(|| reasons.join(" · ")),
+            groups: vec![
+                StatsGroup {
+                    title: "stats.group_video",
+                    rows: picture,
+                },
+                StatsGroup {
+                    title: "stats.group_audio",
+                    rows: sound,
+                },
+                StatsGroup {
+                    title: "stats.group_network",
+                    rows: network,
+                },
+            ],
+            summary: summary.join(" · "),
+            history: self.stats_history.snapshot(&self.stalls, Instant::now()),
+        })
     }
 
     /// Duration of the media, as far as it is known.
@@ -1349,10 +1567,13 @@ impl Watch {
                 chapter_client
                     .item_details(&item)
                     .await
-                    .map(|d| d.chapters)
+                    .map(|d| {
+                        let video = d.video.map(|v| v.label).filter(|l| !l.is_empty());
+                        (d.chapters, video)
+                    })
                     .unwrap_or_default()
             },
-            Message::ChaptersLoaded,
+            |(chapters, video)| Message::DetailsLoaded(chapters, video),
         );
         if self.trickplay.is_some() {
             return Task::batch([next, chapters]);
@@ -1583,11 +1804,19 @@ impl Watch {
                 layers.push(preview);
             }
         }
-        if self.stats && !self.stats_lines.is_empty() {
-            layers.push(self.stats_view());
+        if let Some(stats) = &self.stats
+            && self.stats_level == StatsLevel::Full
+            && self.menu.is_none()
+            && self.reconnect.is_none()
+        {
+            layers.push(self.stats_view(stats));
         }
-        if let Some((notice, _)) = &self.notice {
-            layers.push(self.notice_view(notice));
+        let bar = self
+            .stats
+            .as_ref()
+            .filter(|_| self.stats_level == StatsLevel::Bar && self.menu.is_none());
+        if bar.is_some() || self.notice.is_some() {
+            layers.push(self.top_messages(bar, self.notice.as_ref().map(|(n, _)| n.as_str())));
         }
         let content = stack(layers).width(Length::Fill).height(Length::Fill);
         mouse_area(content)
@@ -1645,46 +1874,210 @@ impl Watch {
         self.centered(body)
     }
 
-    fn notice_view<'a>(&self, notice: &str) -> Element<'a, Message> {
-        container(
-            container(
-                text(notice.to_owned())
+    /// The statistics bar and a short notice, one under the other at the
+    /// top: under the title while the controls show.
+    fn top_messages<'a>(&self, bar: Option<&Stats>, notice: Option<&str>) -> Element<'a, Message> {
+        let mut items = Column::new().spacing(gap::S2).align_x(Alignment::Center);
+        if let Some(stats) = bar {
+            items = items.push(
+                container(
+                    row![
+                        rating_dot(stats.mode_rating, 9.0),
+                        text(stats.summary.clone())
+                            .size(font::SM)
+                            .color(color::TEXT_STRONG),
+                    ]
+                    .spacing(gap::S2)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([gap::S1_5, gap::S4]))
+                .style(stats_bar_style),
+            );
+        }
+        if let Some(notice) = notice {
+            items = items.push(
+                container(
+                    text(notice.to_owned())
+                        .size(font::BASE)
+                        .color(color::TEXT_STRONG),
+                )
+                .padding(Padding::from([gap::S2, gap::S4]))
+                .style(lisek_ui::theme::style::container_player_panel),
+            );
+        }
+        let top = if self.controls_visible() {
+            96.0
+        } else {
+            gap::S4
+        };
+        container(items)
+            .center_x(Length::Fill)
+            .padding(Padding::ZERO.top(top))
+            .into()
+    }
+
+    /// The full statistics: mode and reasons, then picture, sound and network
+    /// with coloured ratings, and the last minute of buffer and download.
+    fn stats_view<'a>(&self, stats: &Stats) -> Element<'a, Message> {
+        let heading = text(self.t("stats.title"))
+            .size(font::LG)
+            .font(widget::semibold())
+            .color(color::TEXT_STRONG);
+        let mut mode = column![
+            row![
+                rating_dot(stats.mode_rating, 9.0),
+                text(stats.mode.clone())
                     .size(font::BASE)
+                    .font(widget::semibold())
                     .color(color::TEXT_STRONG),
-            )
-            .padding(Padding::from([gap::S2, gap::S4]))
-            .style(lisek_ui::theme::style::container_player_panel),
+            ]
+            .spacing(gap::S2)
+            .align_y(Alignment::Center)
+        ]
+        .spacing(2);
+        if let Some(reasons) = &stats.reasons {
+            mode = mode.push(
+                container(text(reasons.clone()).size(font::SM).color(color::TEXT_BODY))
+                    .padding(Padding::ZERO.left(17.0)),
+            );
+        }
+        let rating = stats.mode_rating;
+        let mode = container(mode)
+            .width(Length::Fill)
+            .padding(Padding::from([gap::S2, gap::S3]))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.12,
+                    ..rating_color(rating)
+                })),
+                border: iced::Border {
+                    color: Color {
+                        a: 0.35,
+                        ..rating_color(rating)
+                    },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..container::Style::default()
+            });
+        let mut body = column![heading, mode].spacing(gap::S3);
+        for group in &stats.groups {
+            if group.rows.is_empty() {
+                continue;
+            }
+            let mut rows = column![
+                text(self.t(group.title))
+                    .size(font::SM)
+                    .font(widget::semibold())
+                    .color(color::GOLD)
+            ]
+            .spacing(3);
+            for line in &group.rows {
+                let mut value = row![].spacing(gap::S2).align_y(Alignment::Center);
+                if let Some(rating) = line.rating {
+                    value = value.push(rating_dot(rating, 8.0));
+                }
+                value = value.push(
+                    text(line.value.clone())
+                        .size(font::SM)
+                        .color(color::TEXT_STRONG),
+                );
+                rows = rows.push(
+                    row![
+                        text(self.t(line.label))
+                            .size(font::SM)
+                            .color(color::TEXT_MUTED)
+                            .width(Length::Fixed(120.0)),
+                        value,
+                    ]
+                    .spacing(gap::S2),
+                );
+            }
+            body = body.push(rows);
+        }
+        if stats.history.buffer.len() >= 2 {
+            body = body.push(self.history_view(&stats.history));
+        }
+        container(
+            container(body)
+                .padding(gap::S4)
+                .max_width(460)
+                .style(lisek_ui::theme::style::container_player_panel),
         )
-        .center_x(Length::Fill)
-        .padding(Padding::ZERO.top(96.0))
+        .padding(Padding::from([
+            if self.controls_visible() {
+                112.0
+            } else {
+                gap::S6
+            },
+            gap::S8,
+        ]))
         .into()
     }
 
-    fn stats_view<'a>(&self) -> Element<'a, Message> {
-        let mut lines = Column::new().spacing(2);
-        for (key, value) in &self.stats_lines {
-            lines = lines.push(
-                row![
-                    text(self.t(key))
-                        .size(font::SM)
-                        .color(color::TEXT_MUTED)
-                        .width(Length::Fixed(150.0)),
-                    text(value.clone()).size(font::SM).color(color::TEXT_STRONG),
-                ]
-                .spacing(gap::S2),
-            );
-        }
-        let heading = text(self.t("stats.title"))
-            .size(font::BASE)
-            .font(widget::semibold())
-            .color(color::TEXT_STRONG);
-        container(
-            container(column![heading, lines].spacing(gap::S2))
-                .padding(gap::S4)
-                .max_width(560)
-                .style(lisek_ui::theme::style::container_player_panel),
-        )
-        .padding(Padding::from([112.0, gap::S8]))
+    /// The last minute as thin bars: buffer (gold, up to 30 s; red where a
+    /// stall began) and download speed (blue, against its own peak).
+    fn history_view<'a>(&self, history: &HistorySnapshot) -> Element<'a, Message> {
+        const HEIGHT: f32 = 30.0;
+        let bars = |values: &[f32], top: f32, height: f32, colour: Color, stalls: &[f32]| {
+            let mut line = row![]
+                .spacing(1)
+                .height(Length::Fixed(height))
+                .align_y(Alignment::End);
+            let pad = stats::HISTORY_SIZE.saturating_sub(values.len());
+            for _ in 0..pad {
+                line = line.push(Space::new().width(Length::Fill));
+            }
+            for (i, value) in values.iter().enumerate() {
+                let ago = (values.len() - 1 - i) as f32;
+                let stalled = stalls.iter().any(|s| (s - ago).abs() < 0.5);
+                let h = if stalled {
+                    height
+                } else if top > 0.0 {
+                    (value.clamp(0.0, top) / top * height).max(1.0)
+                } else {
+                    1.0
+                };
+                let fill = if stalled { color::ERROR } else { colour };
+                line = line.push(
+                    container(Space::new())
+                        .width(Length::Fill)
+                        .height(Length::Fixed(h))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(fill)),
+                            ..container::Style::default()
+                        }),
+                );
+            }
+            line
+        };
+        let peak = history.network.iter().copied().fold(0.0f32, f32::max) * 1.1;
+        let legend = row![
+            text(format!("■ {}", self.t("stats.legend_buffer")))
+                .size(font::XS)
+                .color(color::GOLD),
+            text(format!("■ {}", self.t("stats.legend_network")))
+                .size(font::XS)
+                .color(NETWORK_BLUE),
+            text(format!("■ {}", self.t("stats.legend_stall")))
+                .size(font::XS)
+                .color(color::ERROR),
+            Space::new().width(Length::Fill),
+            text("60 s").size(font::XS).color(color::TEXT_MUTED),
+        ]
+        .spacing(gap::S3);
+        column![
+            bars(
+                &history.buffer,
+                30.0,
+                HEIGHT,
+                color::GOLD,
+                &history.stalls_ago
+            ),
+            bars(&history.network, peak, HEIGHT * 0.6, NETWORK_BLUE, &[]),
+            legend,
+        ]
+        .spacing(3)
         .into()
     }
 
@@ -2081,8 +2474,8 @@ impl Watch {
         );
         body = body.push(option_line(
             self.t("stats.title").to_owned(),
-            self.stats,
-            Message::ToggleStats,
+            self.stats_level != StatsLevel::Off,
+            Message::ToggleStatsFromMenu,
         ));
         if !self.chapters.is_empty() {
             let now = self.status.position.unwrap_or_default().as_secs_f64();
@@ -2184,6 +2577,46 @@ impl Watch {
         .align_bottom(Length::Fill)
         .padding(Padding::from([120.0, gap::S8]))
         .into()
+    }
+}
+
+/// Download speed in the statistics chart.
+const NETWORK_BLUE: Color = Color::from_rgb8(0x6a, 0xa9, 0xff);
+
+fn rating_color(rating: Rating) -> Color {
+    match rating {
+        Rating::Good => color::SUCCESS,
+        Rating::Warn => color::WARNING,
+        Rating::Bad => color::ERROR,
+        Rating::Neutral => color::TEXT_SUBTLE,
+    }
+}
+
+/// The coloured dot in front of a rated value.
+fn rating_dot<'a>(rating: Rating, size: f32) -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(rating_color(rating))),
+            border: iced::Border {
+                radius: (size / 2.0).into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn stats_bar_style(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba8(0x0a, 0x0a, 0x0a, 0.8))),
+        border: iced::Border {
+            color: Color::from_rgba8(0xff, 0xff, 0xff, 0.10),
+            width: 1.0,
+            radius: 9999.0.into(),
+        },
+        ..container::Style::default()
     }
 }
 
