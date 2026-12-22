@@ -17,6 +17,7 @@ mod person;
 mod search;
 #[cfg(test)]
 mod tests;
+mod together;
 mod update;
 mod view;
 mod widgets;
@@ -245,6 +246,9 @@ pub enum Message {
     OpenMyList,
     OpenLive,
     Live(live::Message),
+    Together(together::Message),
+    /// The server can keep rooms for watching together.
+    CanShare(bool),
     OpenPerson(String),
     Retry,
     /// Load a page again that failed for a passing reason.
@@ -333,6 +337,9 @@ pub struct Browser {
     libraries: Vec<Library>,
     /// The server has channels: the top bar shows the tab.
     has_live: bool,
+    /// The server keeps rooms for watching together.
+    can_share: bool,
+    dialog: Option<together::Dialog>,
     images: Images,
     page: Page,
     history: Vec<Page>,
@@ -419,6 +426,8 @@ impl Browser {
             client,
             libraries: Vec::new(),
             has_live: false,
+            can_share: false,
+            dialog: None,
             images,
             page: Page::Home(Load::Loading),
             history: Vec::new(),
@@ -446,6 +455,7 @@ impl Browser {
             browser.load_home(),
             browser.load_marks(),
             browser.load_live(),
+            browser.load_can_share(),
         ]);
         (browser, task)
     }
@@ -853,7 +863,7 @@ impl Browser {
 
     /// Whether Escape should go back (anything but the home page).
     pub fn can_go_back(&self) -> bool {
-        !matches!(self.page, Page::Home(_)) || !self.history.is_empty()
+        self.dialog.is_some() || !matches!(self.page, Page::Home(_)) || !self.history.is_empty()
     }
 }
 

@@ -36,7 +36,7 @@ Status legend: **v0.1** planned for 0.1.0 (milestone in brackets) · **later** a
 | `/settings/profile` | User settings | avatar, interface language, password change | `/api/auth/me`, `PUT /api/users/me/language`, `POST /api/auth/password`, avatar upload/delete | Password change **done** [M2]. Client settings **done** [M6]: audio/subtitle languages, subtitle mode, quality, hardware decoding, autoplay, renderer, update check. Interface language (automatic from the account, or Polski/English, saved to the account) and avatar (upload, remove, shown in the nav bar): **done** in 0.3.0 |
 | `/about` | About | version, credits | static + `/api/health` | **done** [M6]: one screen with the client settings, version, player status and update check |
 | `/live-tv`, `/live-tv/[channel]` | Live TV / own channels | guide, channel player | `/api/livetv/*`, `/api/tv/*` | done: channels, guide, player (`browse/live.rs`, `live.rs`) |
-| `/together/[code]` | Watch together | `WatchTogetherModal`, syncplay socket | `/api/syncplay/*` | later |
+| `/together/[code]` | Watch together | `WatchTogetherModal`, syncplay socket | `/api/syncplay/*` | done: room from a film or episode page, join by code or link, shared play/pause/seek (`browse/together.rs`, `together.rs`) |
 | `/games` | Games | | `/api/games` | **out** |
 | `/admin/*` (users, libraries, playback, logs, stats, plugins, trickplay, notifications, tv studio, api keys, games, media fallback) | Administration | 19 admin components | `/api/admin/*` | **out** of v0.1. A "Open admin panel in browser" link for admins (opens the system browser at `{base}/admin`). |
 

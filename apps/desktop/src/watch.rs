@@ -17,6 +17,7 @@ use iced::{
     Alignment, Background, Color, ContentFit, Element, Length, Padding, Subscription, Task,
 };
 use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, ProgressAck};
+use lisek_core::together::{Action, Refusal, out_of_step};
 use lisek_core::{
     ApiClient, ApiError, ErrorKind, ProgressEvent, StartRequest, StartResponse, StreamProxy,
 };
@@ -34,8 +35,12 @@ use crate::i18n::{Lang, tr};
 use crate::stats::{
     self, History, HistorySnapshot, Rating, Stats, StatsGroup, StatsLevel, StatsRow,
 };
+use crate::together::{self, Heard, InRoom};
 
 /// Controls hide after this long without mouse movement while playing.
+/// In a room, a player that drifts is moved at most this often.
+const CORRECT_EVERY: Duration = Duration::from_secs(20);
+
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Seconds the "next episode" card counts down before playing it.
 const NEXT_COUNTDOWN: u64 = 10;
@@ -77,6 +82,8 @@ pub struct PlayRequest {
     pub subtitle: Option<String>,
     /// Line under the title in the player (year, episode).
     pub subheading: Option<String>,
+    /// The room this is watched in together with others.
+    pub room: Option<String>,
 }
 
 /// Messages of the player screen.
@@ -131,6 +138,9 @@ pub enum Message {
     ToggleStatsFromMenu,
     /// Try to start again after an error.
     Retry,
+    /// From the room this is watched in.
+    Room(together::Message),
+    CopyRoomLink,
 }
 
 /// The stream broke and the player is trying to get it back.
@@ -302,6 +312,10 @@ pub struct Watch {
     stats_history: History,
     /// The file's picture as the detail page names it ("4K HDR10 HEVC").
     source_video: Option<String>,
+    /// Watching together with others.
+    room: Option<InRoom>,
+    /// When this player was last moved to where the room is.
+    corrected: Option<Instant>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -451,7 +465,10 @@ impl Watch {
             stats: None,
             stats_history: History::default(),
             source_video: None,
+            room: None,
+            corrected: None,
         };
+        watch.room = watch.request.room.clone().map(InRoom::new);
         watch.resize(size);
         watch.apply_subtitle_style();
         if watch.player.is_none() {
@@ -524,6 +541,8 @@ impl Watch {
             stats: None,
             stats_history: History::default(),
             source_video: None,
+            room: None,
+            corrected: None,
         };
         watch.resize(size);
         watch.apply_subtitle_style();
@@ -649,6 +668,9 @@ impl Watch {
         if self.session.is_some() && !self.finished {
             subs.push(iced::time::every(self.heartbeat).map(|_| Message::Heartbeat));
         }
+        if let (Some(room), Some(client)) = (&self.room, &self.client) {
+            subs.push(room.subscription(client).map(Message::Room));
+        }
         // Hides the controls and drives the next-episode countdown and
         // reconnection attempts.
         if !minimized
@@ -748,6 +770,8 @@ impl Watch {
         match message {
             Message::Close | Message::SessionLost => Task::none(),
             Message::Started(result) => self.on_started(*result),
+            // A room is for one title.
+            Message::NextLoaded(_) if self.room.is_some() => Task::none(),
             Message::NextLoaded(next) => {
                 self.next = next;
                 if self.next.is_some() && self.status.ended && self.autoplay_next {
@@ -865,11 +889,18 @@ impl Watch {
             Message::TogglePause => {
                 self.last_motion = Instant::now();
                 if self.status.ended {
+                    self.tell_room(Action::Play, Duration::ZERO);
                     return self.seek_to(Duration::ZERO);
                 }
                 if let Some(player) = &mut self.player {
                     let _ = player.set_paused(!self.status.paused);
                 }
+                let action = if self.status.paused {
+                    Action::Play
+                } else {
+                    Action::Pause
+                };
+                self.tell_room(action, self.status.position.unwrap_or_default());
                 Task::none()
             }
             Message::SeekDrag(value) => {
@@ -880,7 +911,7 @@ impl Watch {
             }
             Message::SeekRelease => {
                 let task = match self.seek_preview.take() {
-                    Some(value) => self.seek_to(Duration::from_secs_f32(value.max(0.0))),
+                    Some(value) => self.move_to(Duration::from_secs_f32(value.max(0.0))),
                     None => Task::none(),
                 };
                 self.update_preview();
@@ -920,7 +951,7 @@ impl Watch {
             }
             Message::SeekChapter(seconds) => {
                 self.menu = None;
-                self.seek_to(Duration::from_secs_f64(seconds.max(0.0)))
+                self.move_to(Duration::from_secs_f64(seconds.max(0.0)))
             }
             Message::SeekBy(seconds) => {
                 self.last_motion = Instant::now();
@@ -929,7 +960,7 @@ impl Watch {
                 if let Some(duration) = self.status.duration {
                     target = target.min(duration.as_secs_f64() - 1.0).max(0.0);
                 }
-                self.seek_to(Duration::from_secs_f64(target))
+                self.move_to(Duration::from_secs_f64(target))
             }
             Message::Volume(volume) => {
                 if let Some(player) = &mut self.player {
@@ -1000,7 +1031,125 @@ impl Watch {
                 iced::window::latest().and_then(move |id| iced::window::set_mode(id, mode))
             }
             Message::Key(event) => self.on_key(event),
+            Message::Room(message) => self.on_room(message),
+            Message::CopyRoomLink => {
+                let (Some(room), Some(client)) = (&self.room, &self.client) else {
+                    return Task::none();
+                };
+                let link = client.room_link(&room.code);
+                self.show_notice(self.t("together.copied").to_owned());
+                iced::clipboard::write(link)
+            }
         }
+    }
+
+    // ---- watching together -------------------------------------------------
+
+    /// Whether the player can be told where to be.
+    fn can_follow(&self) -> bool {
+        self.session.is_some()
+            && self.status.position.is_some()
+            && !matches!(
+                self.status.state,
+                PlaybackState::Idle | PlaybackState::Loading
+            )
+    }
+
+    /// The user did something: the others do the same.
+    fn tell_room(&mut self, action: Action, position: Duration) {
+        let ready = self.can_follow();
+        if let Some(room) = &mut self.room {
+            room.held = false;
+            if ready {
+                room.did(action, position.as_secs_f64());
+            }
+        }
+    }
+
+    /// The user moved to another place.
+    fn move_to(&mut self, position: Duration) -> Task<Message> {
+        self.tell_room(Action::Seek, position);
+        self.seek_to(position)
+    }
+
+    fn on_room(&mut self, message: together::Message) -> Task<Message> {
+        let Some(room) = &mut self.room else {
+            return Task::none();
+        };
+        match room.hear(message) {
+            Heard::Nothing => Task::none(),
+            Heard::Be(place, now) => self.follow(place.playing, place.position(), now),
+            Heard::Refused => {
+                // Goes on alone.
+                if std::mem::take(&mut room.held)
+                    && let Some(player) = &mut self.player
+                {
+                    let _ = player.set_paused(false);
+                }
+                Task::none()
+            }
+            Heard::Did(Action::Seek, position, by) => {
+                let playing = room
+                    .waiting
+                    .map_or(!self.status.paused, |place| place.playing);
+                let task = self.follow(playing, position, true);
+                self.show_notice(self.t("together.moved").replace("{name}", &by));
+                task
+            }
+            Heard::Did(action, position, by) => {
+                let playing = action == Action::Play;
+                let task = self.follow(playing, position, true);
+                let key = if playing {
+                    "together.played"
+                } else {
+                    "together.paused"
+                };
+                self.show_notice(self.t(key).replace("{name}", &by));
+                task
+            }
+        }
+    }
+
+    /// Brings the player to where the room is. `now`: somebody has just done
+    /// something, so small differences count as well.
+    fn follow(&mut self, playing: bool, position: f64, now: bool) -> Task<Message> {
+        let ready = self.can_follow();
+        let Some(room) = &mut self.room else {
+            return Task::none();
+        };
+        if !ready {
+            room.wait_for(playing, position);
+            return Task::none();
+        }
+        room.waiting = None;
+        room.held = false;
+        let end = self
+            .known_duration()
+            .checked_sub(Duration::from_secs(1))
+            .map(|d| d.as_secs_f64())
+            .filter(|d| *d > 0.0);
+        // The room's clock runs on after the end of the film.
+        if self.status.ended && end.is_some_and(|end| position >= end) {
+            return Task::none();
+        }
+        let position = end.map_or(position, |end| position.min(end));
+        let here = self.status.position.unwrap_or_default().as_secs_f64();
+        // A slow connection would otherwise jump again before it recovers.
+        let patient = !now
+            && self
+                .corrected
+                .is_some_and(|at| at.elapsed() < CORRECT_EVERY);
+        let mut task = Task::none();
+        if !patient && out_of_step(here, position, now) {
+            self.corrected = Some(Instant::now());
+            task = self.seek_to(Duration::from_secs_f64(position));
+        }
+        if self.status.paused == playing
+            && let Some(player) = &mut self.player
+        {
+            let _ = player.set_paused(!playing);
+        }
+        task
     }
 
     /// Ends the current server session and starts a new one at the same
@@ -1592,6 +1741,14 @@ impl Watch {
         {
             self.error = Some(error.to_string());
         }
+        // The room says whether to play, and from where.
+        if let Some(room) = self.room.as_mut().filter(|r| r.refused.is_none()) {
+            room.held = true;
+            room.ask();
+            if let Some(player) = &mut self.player {
+                let _ = player.set_paused(true);
+            }
+        }
         self.request.title = session.title.clone();
         self.session = Some(session);
         // An external subtitle the server selected is not inside the file.
@@ -1690,6 +1847,11 @@ impl Watch {
         self.track_stall();
         if !self.status.ended && self.session.is_some() && self.status.position.is_some() {
             self.last_position = self.status.position;
+        }
+        if self.can_follow()
+            && let Some(place) = self.room.as_mut().and_then(|r| r.waiting.take())
+        {
+            return self.follow(place.playing, place.position(), true);
         }
         // A server stream that stops long before the end did not end: the
         // connection broke (mpv reports that as the end of the file).
@@ -2140,6 +2302,52 @@ impl Watch {
         .into()
     }
 
+    /// The room this is watched in and how many are there; copies its link.
+    fn room_badge(&self) -> Option<Element<'_, Message>> {
+        let room = self.room.as_ref()?;
+        let (label, tint) = match room.refused {
+            Some(refusal) => (
+                self.t(match refusal {
+                    Refusal::NotFound => "together.not_found",
+                    Refusal::Full => "together.full",
+                    Refusal::SignedOut => "together.sign_in",
+                })
+                .to_owned(),
+                color::ERROR,
+            ),
+            None if room.connected => (
+                self.t("together.room").replace("{code}", &room.code),
+                color::GOLD,
+            ),
+            None => (self.t("together.connecting").to_owned(), color::TEXT_MUTED),
+        };
+        let badge = button(
+            row![
+                widget::icon(Icon::Users, 18.0, tint),
+                room.connected
+                    .then(|| text(room.members.len()).size(font::SM)),
+                text(label).size(font::SM),
+            ]
+            .spacing(gap::S2)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([gap::S1_5, gap::S4]))
+        .style(lisek_ui::theme::style::button_glass)
+        .on_press_maybe(room.refused.is_none().then_some(Message::CopyRoomLink));
+        let names = text(room.members.join(", ")).size(font::SM);
+        Some(
+            iced::widget::tooltip(
+                badge,
+                container(names)
+                    .padding(Padding::from([gap::S1, gap::S2]))
+                    .max_width(320)
+                    .style(lisek_ui::theme::style::container_player_panel),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into(),
+        )
+    }
+
     fn controls(&self) -> Element<'_, Message> {
         use lisek_ui::theme::style;
         // Web player: bare white icons in round hit areas, 28 px.
@@ -2177,8 +2385,9 @@ impl Watch {
                             .wrapping(text::Wrapping::None),
                     );
                 }
-                heading
+                container(heading).width(Length::Fill)
             },]
+            .push(self.room_badge())
             .spacing(gap::S3)
             .align_y(Alignment::Start),
         )

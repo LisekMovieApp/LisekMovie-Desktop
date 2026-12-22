@@ -121,6 +121,9 @@ impl Browser {
     /// The account menu over the page, while it is open: who is signed in,
     /// settings, downloads, server switch and sign out (web `UserMenu`).
     pub fn overlay(&self) -> Option<Element<'_, Message>> {
+        if let Some(dialog) = &self.dialog {
+            return Some(self.dialog_view(dialog));
+        }
         if !self.menu_open {
             return None;
         }
@@ -160,6 +163,13 @@ impl Browser {
             .on_press(Message::MenuPick(Box::new(message)))
             .into()
         };
+        let join = self.can_share.then(|| {
+            entry(
+                Icon::Users,
+                self.t("together.menu"),
+                Message::Together(super::together::Message::AskCode),
+            )
+        });
         let entries = column![
             entry(Icon::Settings, self.t("nav.settings"), Message::About),
             entry(
@@ -167,6 +177,7 @@ impl Browser {
                 self.t("downloads.title"),
                 Message::OpenDownloads
             ),
+            join,
             entry(Icon::Tv, self.t("nav.switch_server"), Message::SwitchServer),
             entry(Icon::Logout, self.t("auth.sign_out"), Message::Logout),
         ]

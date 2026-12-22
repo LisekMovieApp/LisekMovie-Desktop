@@ -23,6 +23,7 @@ mod stats;
 mod system;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod system_libs;
+mod together;
 mod updater;
 mod watch;
 

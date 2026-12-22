@@ -83,6 +83,10 @@ impl Browser {
                 self.page = Page::Home(Load::Loading);
                 Task::batch([to_top(), self.load_home(), self.refresh_marks()])
             }
+            Message::Back if self.dialog.is_some() => {
+                self.dialog = None;
+                Task::none()
+            }
             Message::Back if matches!(&self.page, Page::Books(p) if p.has_detail() && !p.leaves_on_back()) => {
                 Task::done(Message::Books(crate::books::Message::CloseDetail))
             }
@@ -108,6 +112,11 @@ impl Browser {
             }
             Message::OpenLive => self.open_live(),
             Message::Live(message) => self.on_live(message),
+            Message::Together(message) => self.on_together(message),
+            Message::CanShare(can) => {
+                self.can_share = can;
+                Task::none()
+            }
             Message::OpenPerson(id) => {
                 if id.is_empty() {
                     return Task::none();

@@ -29,6 +29,7 @@ pub mod server;
 pub mod session;
 pub mod stream_proxy;
 pub mod tls;
+pub mod together;
 pub mod updates;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};

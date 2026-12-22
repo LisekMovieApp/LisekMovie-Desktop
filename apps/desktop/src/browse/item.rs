@@ -228,6 +228,21 @@ impl Browser {
                         play(true),
                     ));
             }
+            if self.can_share && !missing {
+                let request = crate::watch::PlayRequest {
+                    item_id: item.id.clone(),
+                    title: item.title.clone(),
+                    subheading: item.year.map(|y| y.to_string()),
+                    ..Default::default()
+                };
+                actions = actions.push(round_action(
+                    Icon::Users,
+                    self.t("together.watch"),
+                    false,
+                    false,
+                    Message::Together(super::together::Message::Open(Box::new(request))),
+                ));
+            }
             if let Some(download) = self
                 .download_action(item)
                 .filter(|_| !missing || self.downloaded.contains_key(&item.id))
