@@ -40,9 +40,12 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git jq xz-utils \
-            build-essential pkg-config nasm python3-pip ninja-build \
+            build-essential pkg-config nasm python3-pip ninja-build python3.9 \
             libasound2-dev libpulse-dev libfontconfig1-dev zlib1g-dev binutils
           python3 -m pip install --upgrade "meson>=1.4" jinja2
+          # mpv's own build scripts need Python 3.9; meson stays on 3.8 (its
+          # launcher names /usr/bin/python3).
+          ln -s /usr/bin/python3.9 /usr/local/bin/python3
           # mpv links with --prefer-static; the system's static archives are
           # not built with -fPIC, so these system libraries must link shared.
           rm -f /usr/lib/*-linux-gnu/libfontconfig.a /usr/lib/*-linux-gnu/libuuid.a \
