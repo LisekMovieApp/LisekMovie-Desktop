@@ -142,8 +142,13 @@ pub struct SubtitleTrack {
 impl SubtitleTrack {
     /// ffprobe stream index of an embedded track (`s3` gives 3).
     pub fn embedded_index(&self) -> Option<i32> {
-        self.id.strip_prefix('s')?.parse().ok()
+        embedded_index(&self.id)
     }
+}
+
+/// ffprobe stream index of an embedded track id; `None` for a separate file.
+pub fn embedded_index(id: &str) -> Option<i32> {
+    id.strip_prefix('s')?.parse().ok()
 }
 
 /// What actually reaches the client (`DeliveredStreams`).

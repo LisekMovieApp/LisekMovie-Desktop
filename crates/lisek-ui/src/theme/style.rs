@@ -356,7 +356,7 @@ pub fn container_navbar(solid: bool) -> impl Fn(&Theme) -> container::Style {
         text_color: Some(color::TEXT_PRIMARY),
         background: Some(if solid {
             // The web bar blurs the page under it; without a blur, text would show.
-            Background::Color(Color::from_rgba8(0, 0, 0, 0.97))
+            Background::Color(Color::BLACK)
         } else {
             fade(
                 std::f32::consts::PI,

@@ -51,6 +51,8 @@ const SEEK_STEP: Duration = Duration::from_secs(10);
 /// repeats until [`RECONNECT_ATTEMPTS`] are used (about 5 minutes in all).
 const RECONNECT_DELAYS: [u64; 6] = [1, 2, 4, 8, 15, 30];
 const RECONNECT_ATTEMPTS: u32 = 14;
+/// mpv's space under subtitles, in lines of a 720-line picture.
+const SUBTITLE_MARGIN: u32 = 22;
 /// Stalls this close together (count, window) lower the quality.
 const STALLS_TO_LOWER: usize = 3;
 const STALL_WINDOW: Duration = Duration::from_secs(120);
@@ -297,7 +299,7 @@ pub struct Watch {
     /// Size of the window, logical pixels; the video fills it.
     size: (f32, f32),
     /// Whether subtitles are currently lifted above the control bar.
-    subtitles_lifted: bool,
+    subtitles_lifted: u32,
     /// Count down to the next episode (else only offer it).
     autoplay_next: bool,
     /// Highest video height asked from the server (quality setting).
@@ -344,8 +346,11 @@ pub struct Watch {
     /// Watching together with others.
     room: Option<InRoom>,
     /// When this player was last moved to where the room is.
-    /// Subtitles picked on the title's page still have to be set in the player.
+    /// Tracks picked on the title's page still have to be set in the player.
     pick_pending: bool,
+    /// Ask the server for the picked tracks. Off while the original file plays:
+    /// it has all of them, and the server need not make a stream for one.
+    server_tracks: bool,
     corrected: Option<Instant>,
 }
 
@@ -475,7 +480,7 @@ impl Watch {
             fullscreen: false,
             added_subtitles: Vec::new(),
             size,
-            subtitles_lifted: false,
+            subtitles_lifted: SUBTITLE_MARGIN,
             autoplay_next: settings.autoplay_next,
             max_height: settings.quality.max_height(),
             chapters: Vec::new(),
@@ -499,6 +504,7 @@ impl Watch {
             source_video: None,
             room: None,
             pick_pending: false,
+            server_tracks: false,
             corrected: None,
         };
         watch.room = watch.request.room.clone().map(InRoom::new);
@@ -553,7 +559,7 @@ impl Watch {
             fullscreen: false,
             added_subtitles: Vec::new(),
             size,
-            subtitles_lifted: false,
+            subtitles_lifted: SUBTITLE_MARGIN,
             autoplay_next: false,
             max_height: None,
             chapters: Vec::new(),
@@ -577,6 +583,7 @@ impl Watch {
             source_video: None,
             room: None,
             pick_pending: false,
+            server_tracks: false,
             corrected: None,
         };
         watch.resize(size);
@@ -608,6 +615,7 @@ impl Watch {
             return Task::none();
         };
         let item = self.request.item_id.clone();
+        let ask = self.server_tracks || self.max_height.is_some();
         let request = StartRequest {
             // libmpv downmixes by itself, so all 8 channels are accepted.
             client: Some(ClientCapabilities::desktop(8, (0, 0))),
@@ -615,8 +623,12 @@ impl Watch {
                 .or(self.request.start_at)
                 .or(self.request.from_start.then_some(0.0)),
             max_height: self.max_height,
-            audio_stream_index: self.request.audio,
-            subtitle: self.request.subtitle.clone(),
+            audio_stream_index: self.request.audio.filter(|_| ask),
+            subtitle: self
+                .request
+                .subtitle
+                .clone()
+                .filter(|id| ask || lisek_core::playback::embedded_index(id).is_none()),
             ..StartRequest::default()
         };
         Task::perform(
@@ -795,15 +807,17 @@ impl Watch {
 
     /// Keeps subtitles above the control bar while it is shown.
     fn lift_subtitles(&mut self) {
-        let lift = self.controls_visible();
-        if lift == self.subtitles_lifted {
+        let margin = if self.controls_visible() {
+            lifted_margin(self.size.1)
+        } else {
+            SUBTITLE_MARGIN
+        };
+        if margin == self.subtitles_lifted {
             return;
         }
-        self.subtitles_lifted = lift;
+        self.subtitles_lifted = margin;
         if let Some(player) = &self.player {
-            // In script pixels of a 720-line frame; mpv's default is 22.
-            let margin = if lift { "110" } else { "22" };
-            let _ = player.set_property("sub-margin-y", margin);
+            let _ = player.set_property("sub-margin-y", &margin.to_string());
         }
     }
 
@@ -1046,6 +1060,12 @@ impl Watch {
             }
             Message::SelectAudio(id) => {
                 self.menu = None;
+                self.settle();
+                // Kept for the next stream of this title (another quality, a
+                // reconnection).
+                if let Some(index) = self.stream_index(TrackKind::Audio, id) {
+                    self.request.audio = Some(index);
+                }
                 if let Some(player) = &mut self.player {
                     let _ = player.select_audio(Some(id));
                 }
@@ -1054,6 +1074,13 @@ impl Watch {
             Message::SelectSubtitle(id) => {
                 self.menu = None;
                 self.pick_pending = false;
+                self.settle();
+                self.request.subtitle = match id {
+                    None => Some(String::new()),
+                    Some(id) => self
+                        .stream_index(TrackKind::Subtitle, id)
+                        .map(|index| format!("s{index}")),
+                };
                 if let Some(player) = &mut self.player {
                     let _ = player.select_subtitle(id);
                 }
@@ -1255,6 +1282,13 @@ impl Watch {
         self.added_subtitles.clear();
         self.stall_since = None;
         self.stalls.clear();
+        // The quality the app lowered on its own does not play at all: back to
+        // the one the viewer has chosen.
+        if self.retries >= 2 && self.quality != self.chosen_quality {
+            self.quality = self.chosen_quality;
+            self.max_height = self.quality.max_height();
+            self.quality_locked = true;
+        }
         if self.retries >= RECONNECT_ATTEMPTS {
             self.retries = 0;
             self.error_retry = true;
@@ -1299,6 +1333,21 @@ impl Watch {
         let index = (reconnect.attempt as usize).min(RECONNECT_DELAYS.len() - 1);
         reconnect.at = Some(Instant::now() + Duration::from_secs(RECONNECT_DELAYS[index]));
         tracing::debug!(attempt = reconnect.attempt, ?error, "reconnect failed");
+    }
+
+    /// The number of a player's track in the original file, while that plays.
+    fn stream_index(&self, kind: TrackKind, id: i64) -> Option<i32> {
+        if self.session.as_ref().is_none_or(|s| s.hls) {
+            return None;
+        }
+        let track = self.status.tracks(kind).find(|t| t.id == id)?;
+        i32::try_from(track.ff_index.filter(|_| !track.external)?).ok()
+    }
+
+    /// A seek or another track fills the buffer again: not a slow connection.
+    fn settle(&mut self) {
+        self.settled_from = Instant::now();
+        self.stall_since = None;
     }
 
     /// Notes when playback stops to fill the buffer (not after a start or
@@ -1740,8 +1789,7 @@ impl Watch {
         }
         self.status.position = Some(position);
         self.last_position = Some(position);
-        self.settled_from = Instant::now();
-        self.stall_since = None;
+        self.settle();
         self.status.ended = false;
         self.end_handled = false;
         self.next_deadline = None;
@@ -1782,6 +1830,20 @@ impl Watch {
             }
         };
         self.retries = self.reconnect.take().map_or(0, |r| r.attempt);
+        // Not the original file after all, and without a track that was picked.
+        if !self.server_tracks
+            && self.max_height.is_none()
+            && lacks_picks(
+                &session,
+                self.request.audio,
+                self.request.subtitle.as_deref(),
+            )
+        {
+            self.server_tracks = true;
+            self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
+            self.session = Some(session);
+            return self.restart();
+        }
         self.settled_from = Instant::now();
         self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
         tracing::info!(
@@ -1797,7 +1859,7 @@ impl Watch {
         {
             self.error = Some(error.to_string());
         }
-        self.pick_pending = self.request.subtitle.is_some();
+        self.pick_pending = self.request.subtitle.is_some() || self.request.audio.is_some();
         // The room says whether to play, and from where.
         if let Some(room) = self.room.as_mut().filter(|r| r.refused.is_none()) {
             room.held = true;
@@ -1852,33 +1914,45 @@ impl Watch {
         Task::batch([next, chapters, trickplay])
     }
 
-    /// "Off" and a text track of an HLS stream, as picked on the title's page:
-    /// the player would choose by its own settings. The server handles the rest
-    /// (a separate file, or subtitles drawn into the picture).
-    fn apply_subtitle_pick(&mut self) {
+    /// Sets the tracks picked on the title's page: the player would choose by
+    /// its own settings. Separate subtitle files are added elsewhere, and
+    /// subtitles drawn into the picture need nothing.
+    fn apply_picks(&mut self) {
         if !self.pick_pending || self.status.tracks.is_empty() {
             return;
         }
         self.pick_pending = false;
-        let Some(session) = &self.session else { return };
-        let choice = if self.request.subtitle.as_deref() == Some("") {
-            Some(None)
-        } else {
-            let tracks: Vec<i64> = self
-                .status
-                .tracks(TrackKind::Subtitle)
-                .filter(|t| !t.external)
-                .map(|t| t.id)
-                .collect();
-            session
-                .selected_subtitle_track()
-                .and_then(|t| t.hls_rendition)
-                .filter(|_| session.hls)
-                .and_then(|n| tracks.get(n as usize).copied())
-                .map(Some)
+        let (Some(session), Some(player)) = (&self.session, &mut self.player) else {
+            return;
         };
-        if let (Some(id), Some(player)) = (choice, &mut self.player) {
-            let _ = player.select_subtitle(id);
+        let inside = |kind| self.status.tracks(kind).filter(|t| !t.external);
+        if let Some(index) = self.request.audio.filter(|_| !session.hls)
+            && let Some(track) =
+                inside(TrackKind::Audio).find(|t| t.ff_index == Some(i64::from(index)))
+        {
+            let _ = player.select_audio(Some(track.id));
+        }
+        let Some(pick) = self.request.subtitle.as_deref() else {
+            return;
+        };
+        if pick.is_empty() {
+            let _ = player.select_subtitle(None);
+            return;
+        }
+        let track = if session.hls {
+            let rendition = session
+                .subtitle_tracks
+                .iter()
+                .find(|t| t.id == pick)
+                .and_then(|t| t.hls_rendition);
+            rendition.and_then(|n| inside(TrackKind::Subtitle).nth(n as usize))
+        } else {
+            lisek_core::playback::embedded_index(pick).and_then(|index| {
+                inside(TrackKind::Subtitle).find(|t| t.ff_index == Some(i64::from(index)))
+            })
+        };
+        if let Some(track) = track {
+            let _ = player.select_subtitle(Some(track.id));
         }
     }
 
@@ -1974,7 +2048,7 @@ impl Watch {
             return report;
         }
         if matches!(event, PlayerEvent::Loaded | PlayerEvent::TracksChanged) {
-            self.apply_subtitle_pick();
+            self.apply_picks();
         }
         match event {
             // While a new stream is being asked for, errors belong to the
@@ -3106,6 +3180,30 @@ pub fn format_time(duration: Duration) -> String {
     }
 }
 
+/// Whether a stream made by the server lacks a track picked on the title's page.
+fn lacks_picks(session: &StartResponse, audio: Option<i32>, subtitle: Option<&str>) -> bool {
+    if !session.hls {
+        return false;
+    }
+    let audio_missing =
+        audio.is_some_and(|index| session.selected_audio_stream_index != Some(index));
+    let subtitle_missing = subtitle
+        .filter(|id| lisek_core::playback::embedded_index(id).is_some())
+        .is_some_and(|id| {
+            !session
+                .subtitle_tracks
+                .iter()
+                .any(|t| t.id == id && t.hls_rendition.is_some())
+        });
+    audio_missing || subtitle_missing
+}
+
+/// Space under the subtitles that clears the control bar, which is as high in
+/// a small window as in a large one.
+fn lifted_margin(window_height: f32) -> u32 {
+    (122.0 * 720.0 / window_height.max(1.0)).clamp(SUBTITLE_MARGIN as f32, 300.0) as u32
+}
+
 /// Seconds of the player's position, or else of the last one known.
 fn place(now: Option<Duration>, last: Option<Duration>) -> f64 {
     now.or(last).map_or(0.0, |p| p.as_secs_f64())
@@ -3126,6 +3224,40 @@ mod tests {
         assert!(!premature_end(Some(Duration::from_secs(119)), duration));
         assert!(!premature_end(None, duration));
         assert!(!premature_end(Some(Duration::ZERO), Duration::ZERO));
+    }
+
+    #[test]
+    fn picked_tracks_are_asked_for_only_when_missing() {
+        use lisek_core::playback::SubtitleTrack;
+        let track = |id: &str, rendition| SubtitleTrack {
+            id: id.into(),
+            hls_rendition: rendition,
+            ..Default::default()
+        };
+        let mut session = StartResponse {
+            selected_audio_stream_index: Some(1),
+            subtitle_tracks: vec![track("s3", Some(0)), track("s4", None)],
+            ..Default::default()
+        };
+        // The original file has every track.
+        assert!(!lacks_picks(&session, Some(2), Some("s4")));
+        session.hls = true;
+        assert!(!lacks_picks(&session, None, None));
+        assert!(!lacks_picks(&session, Some(1), Some("s3")));
+        assert!(!lacks_picks(&session, None, Some("")));
+        assert!(!lacks_picks(&session, None, Some("x0")));
+        assert!(lacks_picks(&session, Some(2), None));
+        assert!(lacks_picks(&session, None, Some("s4")));
+    }
+
+    #[test]
+    fn subtitles_clear_the_controls_in_any_window() {
+        for height in [360.0, 720.0, 1080.0, 2160.0] {
+            let pixels = lifted_margin(height) as f32 * height / 720.0;
+            assert!(pixels >= 65.0, "{height}: {pixels}");
+        }
+        assert_eq!(lifted_margin(360.0), 244);
+        assert_eq!(lifted_margin(0.0), 300);
     }
 
     #[test]

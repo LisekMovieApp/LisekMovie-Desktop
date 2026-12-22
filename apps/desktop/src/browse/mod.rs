@@ -22,7 +22,7 @@ mod update;
 mod view;
 mod widgets;
 
-pub use widgets::avatar;
+pub use widgets::{avatar, fit_line};
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -865,7 +865,10 @@ impl Browser {
 
     /// Whether Escape should go back (anything but the home page).
     pub fn can_go_back(&self) -> bool {
-        self.dialog.is_some() || !matches!(self.page, Page::Home(_)) || !self.history.is_empty()
+        self.dialog.is_some()
+            || self.menu_open
+            || !matches!(self.page, Page::Home(_))
+            || !self.history.is_empty()
     }
 }
 

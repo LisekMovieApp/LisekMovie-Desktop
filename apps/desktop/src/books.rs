@@ -932,7 +932,7 @@ pub fn book_card_full<'a, M: Clone + 'a>(
         body = body.push(progress_bar(progress, CARD));
     }
     body = body.push(
-        text(title)
+        text(crate::browse::fit_line(title, font::SM, CARD))
             .size(font::SM)
             .color(color::TEXT_PRIMARY)
             .wrapping(text::Wrapping::None),
@@ -949,7 +949,7 @@ pub fn book_card_full<'a, M: Clone + 'a>(
         );
     }
     body = body.push(
-        text(sub)
+        text(crate::browse::fit_line(&sub, font::XS, CARD))
             .size(font::XS)
             .color(color::TEXT_MUTED)
             .wrapping(text::Wrapping::None),

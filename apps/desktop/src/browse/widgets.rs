@@ -439,7 +439,7 @@ pub(super) fn format_runtime(minutes: i64) -> String {
 
 /// Cuts a line that does not fit `width` pixels at font size `size` and adds an
 /// ellipsis. By the usual widths of letters, so a few pixels either way.
-pub(super) fn fit_line(value: &str, size: f32, width: f32) -> String {
+pub fn fit_line(value: &str, size: f32, width: f32) -> String {
     let advance = |c: char| {
         size * match c {
             'i' | 'j' | 'l' | 'ł' | 'I' | '.' | ',' | ':' | '\'' | '!' | '|' => 0.27,

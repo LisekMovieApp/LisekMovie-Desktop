@@ -90,6 +90,10 @@ impl Browser {
             Message::Back if matches!(&self.page, Page::Books(p) if p.has_detail() && !p.leaves_on_back()) => {
                 Task::done(Message::Books(crate::books::Message::CloseDetail))
             }
+            Message::Back if self.menu_open => {
+                self.menu_open = false;
+                Task::none()
+            }
             Message::Back => match self.history.pop() {
                 Some(page) => {
                     self.page = page;
