@@ -85,7 +85,8 @@ zapisz to na osobnej gałęzi (`git switch -c ios-lokalne`, potem commit). `Remo
 mocno się zmieniły, więc łączyć trzeba ręcznie.
 
 ### F. Połączenie z `main`
-W każdym repozytorium otwórz pull request z `faza-49-k` do `main`, poczekaj na zielone CI i połącz. Kolejność
+W każdym repozytorium czeka szkic pull requesta „Faza 49-K” z `faza-49-k` do `main`. Oznacz go jako gotowy, poczekaj na
+zielone CI i połącz. Kolejność
 dowolna, repozytoria od siebie nie zależą. Zrób to dopiero, gdy Przemek potwierdzi.
 
 ### G. Wydania
