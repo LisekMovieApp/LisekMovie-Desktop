@@ -1082,6 +1082,39 @@ impl ApiClient {
         }
     }
 
+    /// Opens a WebSocket on `path`, with the same connection rules
+    /// (certificates, proxy) as every other call. The session is not sent
+    /// here: the server reads it from the first frame.
+    pub(crate) async fn upgrade(&self, path: &str) -> Result<reqwest::Upgraded, ApiError> {
+        use reqwest::header::{
+            CONNECTION, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE,
+        };
+        use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
+
+        let key = generate_key();
+        let response = self
+            .request(Method::GET, path)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .header(SEC_WEBSOCKET_KEY, &key)
+            .send()
+            .await
+            .map_err(|e| self.map_error(&e))?;
+        let status = response.status();
+        if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            return Err(ApiError::from_response(status.as_u16(), None, b""));
+        }
+        let accepted = response
+            .headers()
+            .get(SEC_WEBSOCKET_ACCEPT)
+            .is_some_and(|v| v.as_bytes() == derive_accept_key(key.as_bytes()).as_bytes());
+        if !accepted {
+            return Err(ApiError::Decode("not_a_websocket".to_owned()));
+        }
+        response.upgrade().await.map_err(|e| self.map_error(&e))
+    }
+
     /// Absolute URL of a server-relative stream or subtitle URL from
     /// [`StartResponse`] (keeps its `?ticket=`). Contains a credential: do
     /// not log it.

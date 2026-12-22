@@ -8,6 +8,7 @@
 mod helpers;
 mod login;
 mod playback;
+mod remote;
 mod report;
 mod servers;
 mod settings;
@@ -240,6 +241,11 @@ pub enum Message {
     AvatarSaved(Box<Result<Option<String>, ApiError>>),
     RemoveAvatar,
     AvatarRemoved(Box<Result<(), ApiError>>),
+    /// Remote control from the administrator's panel.
+    Remote(lisek_core::remote::Event),
+    /// The time of the message with this number is over.
+    RemoteNoticeOver(u64),
+    CloseRemoteNotice,
     /// The "Report a problem" form in Settings.
     Report(report::ReportMessage),
 }
@@ -288,6 +294,10 @@ pub struct App {
     downloads: crate::downloads::Downloads,
     /// "Report a problem" in Settings.
     report: report::ReportState,
+    /// The administrator's message over everything.
+    remote_notice: Option<remote::Shown>,
+    /// How many messages were shown.
+    remote_notices: u64,
 }
 
 /// The account part of the settings screen.
@@ -369,6 +379,8 @@ impl App {
             profile: ProfileState::default(),
             downloads: crate::downloads::Downloads::load(crate::downloads::default_root()),
             report: report::ReportState::default(),
+            remote_notice: None,
+            remote_notices: 0,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -453,6 +465,7 @@ impl App {
         if let Screen::Read(reader) = &self.screen {
             subs.push(reader.subscription().map(Message::Reader));
         }
+        subs.extend(self.remote_subscription());
         Subscription::batch(subs)
     }
 

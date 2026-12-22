@@ -12,6 +12,7 @@ use crate::address::{NetworkScope, ServerAddress, ip_scope};
 use crate::client::ApiClient;
 use crate::client_info::ClientInfo;
 use crate::error::ErrorKind;
+use crate::plain;
 
 /// The announced service type.
 pub const SERVICE_TYPE: &str = "_lisek._tcp.local.";
@@ -76,20 +77,24 @@ impl Announcement {
         if addresses.is_empty() {
             return None;
         }
-        let name = clean(txt("name").unwrap_or_default());
+        let name = plain::line(txt("name").unwrap_or_default(), NAME_CHARS);
         let name = if name.is_empty() {
-            clean(instance)
+            plain::line(instance, NAME_CHARS)
         } else {
             name
         };
         Some(Self {
-            server_id: txt("id").map(clean).filter(|id| !id.is_empty()),
+            server_id: txt("id")
+                .map(|t| plain::line(t, NAME_CHARS))
+                .filter(|id| !id.is_empty()),
             name: if name.is_empty() {
                 "LisekMovie".to_owned()
             } else {
                 name
             },
-            version: txt("version").map(clean).filter(|v| !v.is_empty()),
+            version: txt("version")
+                .map(|t| plain::line(t, NAME_CHARS))
+                .filter(|v| !v.is_empty()),
             addresses,
         })
     }
@@ -115,7 +120,7 @@ impl Announcement {
                     }
                     hello
                         .server_name
-                        .map(|n| clean(&n))
+                        .map(|n| plain::line(&n, NAME_CHARS))
                         .filter(|n| !n.is_empty())
                 }
                 Err(error) if error.kind() == ErrorKind::CertificateUntrusted => None,
@@ -144,20 +149,6 @@ fn usable(ip: IpAddr) -> bool {
         return false;
     }
     ip_scope(ip) != NetworkScope::Public
-}
-
-/// A name from the network as one line of plain text.
-fn clean(text: &str) -> String {
-    let line: String = text
-        .chars()
-        // Also the invisible characters that reorder text.
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
-        })
-        .take(NAME_CHARS)
-        .collect();
-    line.trim().to_owned()
 }
 
 #[cfg(test)]
@@ -218,11 +209,5 @@ mod tests {
         assert!(Announcement::read("x", ips(&["192.168.1.20"]), 80, file).is_none());
         assert!(Announcement::read("x", ips(&["fe80::1"]), 80, txt(&[])).is_none());
         assert!(Announcement::read("x", [], 80, txt(&[])).is_none());
-    }
-
-    #[test]
-    fn names_are_one_plain_line() {
-        assert_eq!(clean(" Dom\n\u{202e}<b>x</b>\u{7} "), "Dom<b>x</b>");
-        assert_eq!(clean(&"ą".repeat(500)).chars().count(), NAME_CHARS);
     }
 }

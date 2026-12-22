@@ -27,7 +27,7 @@ impl App {
     }
 
     /// What plays now: the video, else the audiobook, else the music.
-    fn now_playing(&self) -> Option<crate::media::NowPlaying> {
+    pub(super) fn now_playing(&self) -> Option<crate::media::NowPlaying> {
         if let Screen::Watch(watch) = &self.screen {
             return Some(watch.now_playing());
         }
@@ -38,7 +38,7 @@ impl App {
     }
 
     /// Sends a system media command to what plays now.
-    fn on_media(&mut self, command: crate::media::Command) -> Task<Message> {
+    pub(super) fn on_media(&mut self, command: crate::media::Command) -> Task<Message> {
         if let Screen::Watch(watch) = &self.screen {
             return match watch.media_message(command) {
                 Some(message) => self.on_watch(message),
@@ -435,6 +435,12 @@ impl App {
                 };
                 self.screen = Screen::Servers;
             }
+            Message::Remote(event) => return self.on_remote(event),
+            Message::RemoteNoticeOver(number) => return self.close_notice(Some(number)),
+            Message::CloseRemoteNotice => return self.close_notice(None),
+            Message::Key(event) if self.remote_notice.is_some() => {
+                return self.on_notice_key(&event);
+            }
             Message::Key(event) if matches!(self.screen, Screen::Watch(_)) => {
                 return self.on_watch(crate::watch::Message::Key(event));
             }
@@ -576,7 +582,7 @@ impl App {
         Task::none()
     }
 
-    fn on_browse(&mut self, message: browse::Message) -> Task<Message> {
+    pub(super) fn on_browse(&mut self, message: browse::Message) -> Task<Message> {
         // Pictures that arrive while another screen is open (the avatar on
         // the settings screen, covers of the music bar) still go in the cache.
         if let browse::Message::Image(_) = &message

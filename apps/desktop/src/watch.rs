@@ -1745,6 +1745,12 @@ impl Watch {
         }
     }
 
+    /// Whether there is something to pause or seek in: the player runs and
+    /// the video has not ended.
+    pub fn has_picture(&self) -> bool {
+        self.player.is_some() && !self.status.ended
+    }
+
     /// What the system media controls show.
     pub fn now_playing(&self) -> crate::media::NowPlaying {
         crate::media::NowPlaying {

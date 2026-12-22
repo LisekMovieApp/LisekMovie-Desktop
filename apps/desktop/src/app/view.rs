@@ -13,6 +13,11 @@ impl App {
     // ---- view --------------------------------------------------------------
 
     pub(super) fn view(&self) -> Element<'_, Message> {
+        // Always a stack, so the page keeps its state when a message comes.
+        stack![self.screen_view()].push(self.notice_view()).into()
+    }
+
+    fn screen_view(&self) -> Element<'_, Message> {
         let body: Element<'_, Message> = match &self.screen {
             Screen::Servers => self.servers_view(),
             Screen::AddServer(form) => self.add_server_view(form),

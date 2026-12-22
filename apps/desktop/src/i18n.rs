@@ -516,6 +516,15 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Szukaj serwerów w sieci lokalnej",
             "Look for servers on the local network",
         ),
+        "remote.message" => (
+            "Wiadomość od administratora",
+            "Message from the administrator",
+        ),
+        "remote.warning" => (
+            "Ostrzeżenie od administratora",
+            "Warning from the administrator",
+        ),
+        "remote.ok" => ("OK", "OK"),
         "servers.found_title" => ("Znalezione w Twojej sieci", "Found on your network"),
         "servers.found_none" => (
             "Szukam serwerów… Jeśli nic się nie pojawi, wpisz adres.",
