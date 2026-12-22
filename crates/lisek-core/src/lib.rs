@@ -16,6 +16,7 @@ pub mod discovery;
 pub mod download;
 pub mod error;
 pub mod files;
+pub mod live;
 pub mod models;
 pub mod music;
 pub mod plain;
@@ -50,6 +51,7 @@ pub use files::{
     FileDifference, FileFacts, FileFlags, FileMark, FileMarks, FileStatus, ReuploadChange,
     ReuploadedItem,
 };
+pub use live::{GuideRow, LiveChannel, LiveKey, LiveProgram, LiveSession, LiveSource};
 pub use models::{
     AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, HelloVerdict, LoginResponse,
     Me, SessionToken, Status, SystemInfo, User,

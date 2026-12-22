@@ -144,6 +144,8 @@ enum Screen {
     Browse(Box<Browser>),
     /// Playing a video; the browser waits in `App::stashed`.
     Watch(Box<crate::watch::Watch>),
+    /// Watching a channel; the browser waits in `App::stashed`.
+    Live(Box<crate::live::LivePlayer>),
     /// Reading an e-book; the browser waits in `App::stashed`.
     Read(Box<crate::reader::Reader>),
     About,
@@ -193,6 +195,7 @@ pub enum Message {
     LoggedOut(String, Box<Result<(), ApiError>>),
     Browse(browse::Message),
     Watch(crate::watch::Message),
+    Live(crate::live::Message),
     Audio(crate::audio::Message),
     Book(crate::audiobook::Message),
     Reader(crate::reader::Message),
@@ -438,6 +441,9 @@ impl App {
         if let Screen::Watch(watch) = &self.screen {
             subs.push(watch.subscription(self.minimized).map(Message::Watch));
         }
+        if let Screen::Live(live) = &self.screen {
+            subs.push(live.subscription(self.minimized).map(Message::Live));
+        }
         // The hero's slideshow stops while nobody can see it.
         if let Screen::Browse(browser) = &self.screen
             && !self.minimized
@@ -532,6 +538,7 @@ impl App {
         match &mut self.screen {
             Screen::Browse(browser) => browser.set_lang(lang),
             Screen::Watch(watch) => watch.set_lang(lang),
+            Screen::Live(live) => live.set_lang(lang),
             Screen::Read(reader) => reader.set_lang(lang),
             _ => {}
         }

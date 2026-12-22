@@ -133,14 +133,7 @@ impl App {
         client: lisek_core::ApiClient,
         request: crate::watch::PlayRequest,
     ) -> Task<Message> {
-        // Music and audiobooks pause while a video plays.
-        let mut pause = match &mut self.audio {
-            Some(audio) => audio.pause().map(Message::Audio),
-            None => Task::none(),
-        };
-        if let Some(book) = &mut self.book {
-            pause = Task::batch([pause, book.pause().map(Message::Book)]);
-        }
+        let pause = self.pause_sound();
         let (watch, task) = crate::watch::Watch::open(
             self.lang,
             client,
@@ -154,6 +147,99 @@ impl App {
         );
         self.screen = Screen::Watch(Box::new(watch));
         Task::batch([pause, task.map(Message::Watch)])
+    }
+
+    /// Music and audiobooks pause while a video plays.
+    fn pause_sound(&mut self) -> Task<Message> {
+        let music = match &mut self.audio {
+            Some(audio) => audio.pause().map(Message::Audio),
+            None => Task::none(),
+        };
+        match &mut self.book {
+            Some(book) => Task::batch([music, book.pause().map(Message::Book)]),
+            None => music,
+        }
+    }
+
+    pub(super) fn start_live(
+        &mut self,
+        client: lisek_core::ApiClient,
+        channels: Vec<lisek_core::LiveChannel>,
+        index: usize,
+    ) -> Task<Message> {
+        let size = if self.minimized {
+            (0.0, 0.0)
+        } else {
+            (self.width, self.height)
+        };
+        let Some((live, task)) =
+            crate::live::LivePlayer::open(self.lang, client, channels, index, size, &self.settings)
+        else {
+            return Task::none();
+        };
+        let pause = self.pause_sound();
+        let screen = Screen::Live(Box::new(live));
+        if let Screen::Browse(browser) = std::mem::replace(&mut self.screen, screen) {
+            self.stashed = Some(browser);
+        }
+        Task::batch([pause, task.map(Message::Live)])
+    }
+
+    /// Leaves the channel: ends its session and goes back to browsing.
+    fn close_live(&mut self) -> Task<Message> {
+        let Screen::Live(live) = &mut self.screen else {
+            return Task::none();
+        };
+        let stop = live.stop().map(Message::Live);
+        if let Some(volume) = live.volume()
+            && (volume - self.settings.volume).abs() > 0.5
+        {
+            self.settings.volume = volume;
+            self.save_settings();
+        }
+        let leave_fullscreen =
+            window::latest().and_then(|id| window::set_mode(id, window::Mode::Windowed));
+        self.screen = match self.stashed.take() {
+            Some(browser) => Screen::Browse(browser),
+            None => Screen::Servers,
+        };
+        Task::batch([stop, leave_fullscreen])
+    }
+
+    pub(super) fn on_live(&mut self, message: crate::live::Message) -> Task<Message> {
+        use crate::live::Message as L;
+        let Screen::Live(live) = &mut self.screen else {
+            // A channel opened after the player closed: end it as well.
+            return match self.browser() {
+                Some(browser) => {
+                    crate::live::end_late(&browser.client(), message).map(Message::Live)
+                }
+                None => Task::none(),
+            };
+        };
+        match message {
+            L::Close => self.close_live(),
+            L::SessionLost => {
+                let close = self.close_live();
+                Task::batch([
+                    close,
+                    Task::done(Message::Browse(browse::Message::SessionLost)),
+                ])
+            }
+            message => live.update(message).map(Message::Live),
+        }
+    }
+
+    /// Whether a video or a channel fills the window.
+    pub(super) fn in_player(&self) -> bool {
+        matches!(self.screen, Screen::Watch(_) | Screen::Live(_))
+    }
+
+    pub(super) fn close_player(&mut self) -> Task<Message> {
+        match self.screen {
+            Screen::Live(_) => self.on_live(crate::live::Message::Close),
+            _ => self.on_watch(crate::watch::Message::Close),
+        }
     }
 
     /// Starts downloads of the open server's films or episodes.
@@ -228,13 +314,7 @@ impl App {
         ) else {
             return Task::none();
         };
-        let mut pause = match &mut self.audio {
-            Some(audio) => audio.pause().map(Message::Audio),
-            None => Task::none(),
-        };
-        if let Some(book) = &mut self.book {
-            pause = Task::batch([pause, book.pause().map(Message::Book)]);
-        }
+        let pause = self.pause_sound();
         let request = crate::watch::PlayRequest {
             item_id: entry.item_id.clone(),
             title: entry.title.clone(),

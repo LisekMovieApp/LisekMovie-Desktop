@@ -1140,7 +1140,7 @@ impl ApiClient {
         self.http.request(method, self.address.join(path))
     }
 
-    fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
+    pub(crate) fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
         let value = self.session_header()?;
         Ok(self.request(method, path).header(AUTHORIZATION, value))
     }
@@ -1249,7 +1249,10 @@ impl ApiClient {
         }
     }
 
-    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+    pub(crate) async fn send<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, ApiError> {
         let response = self.execute(request).await?;
         self.read_json(response).await
     }
@@ -1375,7 +1378,7 @@ fn gone<T: Default>(error: ApiError) -> Result<T, ApiError> {
 
 /// Percent-encodes one path segment (ids come from the server, but are not
 /// trusted to be URL-safe).
-fn segment(value: &str) -> String {
+pub(crate) fn segment(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes())
         .collect::<String>()
         .replace('+', "%20")

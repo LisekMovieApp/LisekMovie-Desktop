@@ -12,6 +12,7 @@ mod discovery;
 mod downloads;
 mod i18n;
 mod images;
+mod live;
 mod log_buffer;
 mod media;
 mod music;

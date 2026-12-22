@@ -53,6 +53,7 @@ impl App {
                 return widget::page(page);
             }
             Screen::Watch(watch) => return watch.view().map(Message::Watch),
+            Screen::Live(live) => return live.view().map(Message::Live),
             Screen::Read(reader) => return reader.view().map(Message::Reader),
             Screen::About | Screen::Downloads if self.stashed.is_some() => {
                 let inner = if matches!(self.screen, Screen::About) {

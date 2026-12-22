@@ -573,6 +573,37 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "item.season_watched" => ("Oznacz sezon jako obejrzany", "Mark season as watched"),
         "item.chapters" => ("Rozdziały", "Chapters"),
         "item.chapter" => ("Rozdział", "Chapter"),
+        "live.title" => ("Telewizja na żywo", "Live TV"),
+        "live.channels" => ("Kanały", "Channels"),
+        "live.guide" => ("Program TV", "TV guide"),
+        "live.all" => ("Wszystkie kanały", "All channels"),
+        "live.now" => ("Teraz", "Now"),
+        "live.next" => ("{time}: {title}", "{time}: {title}"),
+        "live.no_program" => ("Brak informacji o programie", "No programme information"),
+        "live.empty" => (
+            "Brak kanałów. Dodaje je administrator serwera.",
+            "No channels. The server's administrator adds them.",
+        ),
+        "live.more" => ("Pokaż więcej kanałów", "Show more channels"),
+        "live.watch" => ("Oglądaj kanał", "Watch the channel"),
+        "live.badge" => ("NA ŻYWO", "LIVE"),
+        "live.tuning" => ("Włączanie kanału {channel}…", "Tuning in to {channel}…"),
+        "live.capacity" => (
+            "Za dużo osób ogląda teraz telewizję na żywo. Spróbuj później.",
+            "Too many people are watching live TV right now. Try again later.",
+        ),
+        "live.unavailable" => (
+            "Ten kanał nie nadaje albo jest nieosiągalny.",
+            "This channel is off the air or cannot be reached.",
+        ),
+        "live.not_found" => (
+            "Ten kanał już nie istnieje.",
+            "This channel no longer exists.",
+        ),
+        "live.failed" => (
+            "Nie udało się odtworzyć kanału.",
+            "The channel could not be played.",
+        ),
         "my_list.title" => ("Moja lista", "My list"),
         "my_list.empty" => (
             "Twoja lista jest pusta. Dodaj filmy i seriale przyciskiem serca.",

@@ -63,6 +63,13 @@ impl Browser {
                 Message::OpenLibrary(library.id.clone()),
             ));
         }
+        if self.has_live {
+            tabs = tabs.push(nav_link(
+                self.t("live.title"),
+                !elsewhere && matches!(self.page, Page::Live(_)),
+                Message::OpenLive,
+            ));
+        }
         tabs = tabs.push(nav_link(
             self.t("nav.my_list"),
             !elsewhere && matches!(self.page, Page::MyList(_)),

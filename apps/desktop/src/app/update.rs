@@ -31,6 +31,9 @@ impl App {
         if let Screen::Watch(watch) = &self.screen {
             return Some(watch.now_playing());
         }
+        if let Screen::Live(live) = &self.screen {
+            return Some(live.now_playing());
+        }
         if let Some(book) = &self.book {
             return Some(book.now_playing());
         }
@@ -42,6 +45,12 @@ impl App {
         if let Screen::Watch(watch) = &self.screen {
             return match watch.media_message(command) {
                 Some(message) => self.on_watch(message),
+                None => Task::none(),
+            };
+        }
+        if let Screen::Live(live) = &self.screen {
+            return match live.media_message(command) {
+                Some(message) => self.on_live(message),
                 None => Task::none(),
             };
         }
@@ -444,10 +453,14 @@ impl App {
             Message::Key(event) if matches!(self.screen, Screen::Watch(_)) => {
                 return self.on_watch(crate::watch::Message::Key(event));
             }
+            Message::Key(event) if matches!(self.screen, Screen::Live(_)) => {
+                return self.on_live(crate::live::Message::Key(event));
+            }
             Message::Key(event) if matches!(self.screen, Screen::Read(_)) => {
                 return self.on_reader(crate::reader::Message::Key(event));
             }
             Message::Watch(message) => return self.on_watch(message),
+            Message::Live(message) => return self.on_live(message),
             Message::Audio(message) => return self.on_audio(message),
             Message::Book(message) => return self.on_book(message),
             Message::Media(command) => return self.on_media(command),
@@ -494,6 +507,9 @@ impl App {
                 if let Screen::Watch(watch) = &mut self.screen {
                     watch.resize((size.width, size.height));
                 }
+                if let Screen::Live(live) = &mut self.screen {
+                    live.resize((size.width, size.height));
+                }
                 if !self.minimized
                     && let Some(browser) = self.browser_mut()
                 {
@@ -513,12 +529,16 @@ impl App {
             Message::Minimized(minimized) => {
                 if minimized != self.minimized {
                     tracing::debug!(minimized, "window state");
+                    let size = if minimized {
+                        (0.0, 0.0)
+                    } else {
+                        (self.width, self.height)
+                    };
                     if let Screen::Watch(watch) = &mut self.screen {
-                        watch.resize(if minimized {
-                            (0.0, 0.0)
-                        } else {
-                            (self.width, self.height)
-                        });
+                        watch.resize(size);
+                    }
+                    if let Screen::Live(live) = &mut self.screen {
+                        live.resize(size);
                     }
                 }
                 self.minimized = minimized;
@@ -543,6 +563,16 @@ impl App {
                         let report = std::pin::pin!(report);
                         let timeout = std::pin::pin!(sleep(Duration::from_secs(2)));
                         iced::futures::future::select(report, timeout).await;
+                    };
+                    return Task::perform(wait, move |()| Message::CloseWindow(id));
+                }
+                if let Screen::Live(live) = &mut self.screen
+                    && let Some(stop) = live.final_stop()
+                {
+                    let wait = async move {
+                        let stop = std::pin::pin!(stop);
+                        let timeout = std::pin::pin!(sleep(Duration::from_secs(2)));
+                        iced::futures::future::select(stop, timeout).await;
                     };
                     return Task::perform(wait, move |()| Message::CloseWindow(id));
                 }
@@ -685,6 +715,10 @@ impl App {
                     self.stashed = Some(browser);
                 }
                 self.start_watch(client, request)
+            }
+            browse::Message::PlayLive(channels, index) => {
+                let client = browser.client();
+                self.start_live(client, channels, index)
             }
             browse::Message::SessionLost => {
                 let id = browser.server_id.clone();

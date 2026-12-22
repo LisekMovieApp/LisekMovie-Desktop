@@ -346,7 +346,7 @@ pub(crate) fn player_error_text(lang: Lang, error: &PlayerError) -> String {
     }
 }
 
-fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
+pub(crate) fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
     let library = mpv_library().map_err(PlayerError::Unavailable)?;
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
@@ -365,6 +365,14 @@ fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
     *EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
     let serial = PLAYER_SERIAL.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     Ok((player, serial))
+}
+
+/// What the current player reports.
+pub(crate) fn player_subscription() -> Subscription<PlayerEvent> {
+    Subscription::run_with(
+        PLAYER_SERIAL.load(std::sync::atomic::Ordering::SeqCst),
+        player_events,
+    )
 }
 
 fn player_events(_serial: &u64) -> mpsc::UnboundedReceiver<PlayerEvent> {
@@ -637,13 +645,7 @@ impl Watch {
     /// `minimized`: the window is minimized, so the controls need no timer;
     /// only a next-episode countdown keeps it.
     pub fn subscription(&self, minimized: bool) -> Subscription<Message> {
-        let mut subs = vec![
-            Subscription::run_with(
-                PLAYER_SERIAL.load(std::sync::atomic::Ordering::SeqCst),
-                player_events,
-            )
-            .map(Message::Player),
-        ];
+        let mut subs = vec![player_subscription().map(Message::Player)];
         if self.session.is_some() && !self.finished {
             subs.push(iced::time::every(self.heartbeat).map(|_| Message::Heartbeat));
         }

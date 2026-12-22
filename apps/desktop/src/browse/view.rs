@@ -19,6 +19,7 @@ impl Browser {
             Page::Collection(_, load) => self.collection_view(load),
             Page::Search(state) => self.search_view(state),
             Page::MyList(load) => self.my_list_view(load),
+            Page::Live(state) => self.live_view(state),
             Page::Person(_, load) => self.person_view(load),
             Page::Music(page) => {
                 self.page_padded(page.view(self.lang, &self.images).map(Message::Music))

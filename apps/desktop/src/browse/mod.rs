@@ -10,6 +10,7 @@ mod collection;
 mod home;
 mod item;
 mod library;
+mod live;
 mod my_list;
 mod nav;
 mod person;
@@ -30,7 +31,8 @@ use iced::Task;
 use lisek_core::{
     ApiClient, ApiError, Collection, Credit, FileMarks, FileStatus, FlagsUpdate, HomeFeed,
     ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
-    LibrarySort, Me, MediaItem, Person, SearchResults, SeasonCard, SeasonPage, WatchState,
+    LibrarySort, LiveChannel, Me, MediaItem, Person, SearchResults, SeasonCard, SeasonPage,
+    WatchState,
 };
 
 use crate::i18n::{Lang, tr};
@@ -207,6 +209,7 @@ enum Page {
     Collection(String, Load<Collection>),
     Search(SearchState),
     MyList(Load<Vec<WatchState>>),
+    Live(Box<live::LiveState>),
     Person(String, Load<Person>),
     Music(Box<crate::music::MusicPage>),
     Books(Box<crate::books::BooksPage>),
@@ -221,6 +224,8 @@ pub enum Message {
     SessionLost,
     About,
     Play(crate::watch::PlayRequest),
+    /// Watch a channel; the list is zapped through.
+    PlayLive(Vec<LiveChannel>, usize),
     /// Download a film or episode for offline viewing.
     Download(crate::downloads::Request),
     /// Download several episodes (the rest of a season).
@@ -238,6 +243,8 @@ pub enum Message {
     OpenCollection(String),
     OpenSearch,
     OpenMyList,
+    OpenLive,
+    Live(live::Message),
     OpenPerson(String),
     Retry,
     /// Load a page again that failed for a passing reason.
@@ -324,6 +331,8 @@ pub struct Browser {
     lang: Lang,
     client: ApiClient,
     libraries: Vec<Library>,
+    /// The server has channels: the top bar shows the tab.
+    has_live: bool,
     images: Images,
     page: Page,
     history: Vec<Page>,
@@ -409,6 +418,7 @@ impl Browser {
             lang,
             client,
             libraries: Vec::new(),
+            has_live: false,
             images,
             page: Page::Home(Load::Loading),
             history: Vec::new(),
@@ -431,7 +441,12 @@ impl Browser {
                 Message::LibrariesLoaded(Box::new(r))
             })
         };
-        let task = Task::batch([libraries, browser.load_home(), browser.load_marks()]);
+        let task = Task::batch([
+            libraries,
+            browser.load_home(),
+            browser.load_marks(),
+            browser.load_live(),
+        ]);
         (browser, task)
     }
 
@@ -775,6 +790,7 @@ impl Browser {
                 *load = Load::Loading;
                 self.load_my_list()
             }
+            Page::Live(_) => self.reload_live(),
             Page::Person(id, load) => {
                 *load = Load::Loading;
                 let id = id.clone();

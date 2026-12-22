@@ -83,6 +83,9 @@ impl App {
         if matches!(self.screen, Screen::Watch(_)) {
             return self.on_watch(crate::watch::Message::SessionLost);
         }
+        if matches!(self.screen, Screen::Live(_)) {
+            return self.on_live(crate::live::Message::SessionLost);
+        }
         let leave = self.leave_reader();
         Task::batch([
             leave,
@@ -94,6 +97,10 @@ impl App {
         match command {
             Command::Pause => self.control(media::Command::Pause, State::Paused),
             Command::Resume => self.control(media::Command::Play, State::Playing),
+            // A channel is watched as it is on air.
+            Command::Seek(_) if matches!(self.screen, Screen::Live(_)) => {
+                (Err(Refusal::Unsupported), Task::none())
+            }
             Command::Seek(seconds) => {
                 let state = match self.playing() {
                     Some(true) => State::Playing,
@@ -105,8 +112,8 @@ impl App {
                 if self.playing().is_none() {
                     return (Err(Refusal::NothingPlaying), Task::none());
                 }
-                let stop = if matches!(self.screen, Screen::Watch(_)) {
-                    self.on_watch(crate::watch::Message::Close)
+                let stop = if self.in_player() {
+                    self.close_player()
                 } else {
                     Task::batch([self.stop_book(), self.stop_audio()])
                 };
@@ -114,13 +121,11 @@ impl App {
             }
             Command::GotoHome(note) => {
                 let pause = match self.playing() {
-                    Some(true) if !matches!(self.screen, Screen::Watch(_)) => {
-                        self.on_media(media::Command::Pause)
-                    }
+                    Some(true) if !self.in_player() => self.on_media(media::Command::Pause),
                     _ => Task::none(),
                 };
                 let leave = match self.screen {
-                    Screen::Watch(_) => self.on_watch(crate::watch::Message::Close),
+                    Screen::Watch(_) | Screen::Live(_) => self.close_player(),
                     _ => self.leave_reader(),
                 };
                 let home = self.on_browse(browse::Message::Home);
@@ -147,6 +152,11 @@ impl App {
     fn playing(&self) -> Option<bool> {
         if let Screen::Watch(watch) = &self.screen
             && !watch.has_picture()
+        {
+            return None;
+        }
+        if let Screen::Live(live) = &self.screen
+            && !live.is_on()
         {
             return None;
         }
@@ -178,10 +188,7 @@ impl App {
         let mut tasks = Vec::new();
         // A message in place of another: the video still waits for the last.
         let mut resume = self.remote_notice.take().is_some_and(|s| s.resume);
-        if notice.pause_video
-            && matches!(self.screen, Screen::Watch(_))
-            && self.playing() == Some(true)
-        {
+        if notice.pause_video && self.in_player() && self.playing() == Some(true) {
             tasks.push(self.on_media(media::Command::Pause));
             resume = true;
         }
@@ -213,7 +220,7 @@ impl App {
             return Task::none();
         }
         let resume = self.remote_notice.take().is_some_and(|s| s.resume);
-        if resume && matches!(self.screen, Screen::Watch(_)) {
+        if resume && self.in_player() {
             return self.on_media(media::Command::Play);
         }
         Task::none()

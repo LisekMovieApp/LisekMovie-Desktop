@@ -35,7 +35,13 @@ impl Browser {
         } else {
             Subscription::none()
         };
-        Subscription::batch([hero, retry])
+        let live = if matches!(self.page, Page::Live(_)) {
+            iced::time::every(crate::live::REFRESH)
+                .map(|_| Message::Live(super::live::Message::Refresh))
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([hero, retry, live])
     }
 
     /// Loads the pictures of the hero slide shown and of the next one.
@@ -65,6 +71,7 @@ impl Browser {
             | Message::SessionLost
             | Message::About
             | Message::Play(_)
+            | Message::PlayLive(..)
             | Message::Download(_)
             | Message::DownloadAll(_)
             | Message::OpenDownloads => Task::none(),
@@ -99,6 +106,8 @@ impl Browser {
                 let task = self.load_my_list();
                 Task::batch([self.go(Page::MyList(Load::Loading)), task])
             }
+            Message::OpenLive => self.open_live(),
+            Message::Live(message) => self.on_live(message),
             Message::OpenPerson(id) => {
                 if id.is_empty() {
                     return Task::none();
