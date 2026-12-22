@@ -737,11 +737,17 @@ impl Watch {
         })
     }
 
+    /// The place to report and to come back to. The player knows none while it opens a
+    /// stream and after one broke; reporting 0 then would lose the saved place.
+    fn place(&self) -> f64 {
+        place(self.status.position, self.last_position)
+    }
+
     fn progress(&self, event: ProgressEvent) -> Option<(ApiClient, PlaybackProgress)> {
         let session = self.session.as_ref()?;
         let progress = PlaybackProgress {
             session_id: session.session_id.clone(),
-            position_seconds: self.status.position.map_or(0.0, |p| p.as_secs_f64()),
+            position_seconds: self.place(),
             duration_seconds: self
                 .status
                 .duration
@@ -1183,7 +1189,7 @@ impl Watch {
     /// Ends the current server session and starts a new one at the same
     /// position (after a quality change).
     fn restart(&mut self) -> Task<Message> {
-        let position = self.status.position.map(|p| p.as_secs_f64());
+        let position = self.place();
         // Unload the old stream first: the stop report ends its server
         // session, and mpv would report the cut stream as "loading failed"
         // (seen when switching quality).
@@ -1207,7 +1213,7 @@ impl Watch {
         self.stall_since = None;
         self.settled_from = Instant::now();
         // The new session only after the old one is closed on the server.
-        stop.chain(self.start(position.or(Some(0.0))))
+        stop.chain(self.start(Some(position)))
     }
 
     /// The stream broke: stop it and try again shortly where it stopped.
@@ -3032,6 +3038,11 @@ pub fn format_time(duration: Duration) -> String {
     }
 }
 
+/// Seconds of the player's position, or else of the last one known.
+fn place(now: Option<Duration>, last: Option<Duration>) -> f64 {
+    now.or(last).map_or(0.0, |p| p.as_secs_f64())
+}
+
 fn premature_end(position: Option<Duration>, duration: Duration) -> bool {
     position.is_some_and(|at| !duration.is_zero() && at.saturating_add(EARLY_END_MARGIN) < duration)
 }
@@ -3047,6 +3058,15 @@ mod tests {
         assert!(!premature_end(Some(Duration::from_secs(119)), duration));
         assert!(!premature_end(None, duration));
         assert!(!premature_end(Some(Duration::ZERO), Duration::ZERO));
+    }
+
+    #[test]
+    fn a_stream_without_a_position_keeps_the_last_place() {
+        let at = |s| Some(Duration::from_secs(s));
+        assert_eq!(place(at(70), at(60)), 70.0);
+        assert_eq!(place(at(0), at(60)), 0.0);
+        assert_eq!(place(None, at(3480)), 3480.0);
+        assert_eq!(place(None, None), 0.0);
     }
 
     #[test]
