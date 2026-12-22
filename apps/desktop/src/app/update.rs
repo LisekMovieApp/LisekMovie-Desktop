@@ -337,7 +337,7 @@ impl App {
                     tracing::warn!(%error, "cannot open the browser");
                 }
             }
-            Message::OpenCodeLink(url) => {
+            Message::OpenCodeLink(url) | Message::OpenServerPage(url) => {
                 if let Err(error) = open::that_detached(&url) {
                     tracing::warn!(%error, "cannot open the browser");
                 }

@@ -666,6 +666,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "music.genres" => ("Gatunki", "Genres"),
         "profile.title" => ("Profil", "Profile"),
         "profile.change_avatar" => ("Zmień awatar", "Change avatar"),
+        "profile.games" => ("Gry w przeglądarce", "Games in the browser"),
         "profile.remove_avatar" => ("Usuń awatar", "Remove avatar"),
         "profile.avatar_hint" => (
             "JPEG, PNG, WebP lub GIF, do 10 MB. Awatar widać też w panelu WWW.",

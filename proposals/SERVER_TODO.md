@@ -72,6 +72,29 @@ and it grows with every title watched.
 
 Until then: clients fetch the full list and filter it themselves.
 
+## P2-8. A download the iPhone can play
+
+`POST /api/media/{id}/download-ticket` gives the original file, often MKV, which iOS cannot
+open. A parameter such as `"container": "mp4"` would repack it (video copied, sound converted
+to AAC where needed) without touching the original.
+
+Until then: the iPhone app downloads only MP4, M4V and MOV and says so for other files.
+
+## P2-9. `ETag` or `Last-Modified` on downloads
+
+`GET` of a download supports `Range`, but says nothing about which version of the file it is.
+A download continued after the file was replaced can join two different files.
+
+Until then: clients compare the size and start over when it changed.
+
+## P2-10. Sound formats the client can play
+
+Music and audiobook tracks say `native: true` also for Ogg Vorbis and Opus. An iPhone cannot
+play Ogg. As with video, the client could send the formats it plays, or ask for the converted
+stream itself.
+
+Until then: tracks in these formats end with an error on the iPhone.
+
 ## P3-3. Typed WebSocket events in OpenAPI
 
 Document the `ServerEvent` JSON (`ready`, `library_changed`, `scan_progress`) as schemas,
@@ -93,7 +116,7 @@ so non-web clients don't need to read server code.
 - **P2-1 Client version:** read from the login body or the headers, shown with the device.
 - **P2-3 Own sessions:** `/api/auth/devices`, `DELETE /api/auth/sessions/{id}`,
   `POST /api/auth/sessions/revoke-others`. No client shows them yet.
-- **P3-1 LAN discovery:** announced as `_lisek._tcp.local.` (not `_lisekmovie._tcp`). No
-  client looks for it yet.
+- **P3-1 LAN discovery:** announced as `_lisek._tcp.local.` (not `_lisekmovie._tcp`).
+  All clients look for it.
 - **P3-2 Session refresh:** `"refresh": true` at login and `POST /api/auth/refresh`; used by
   all clients.
