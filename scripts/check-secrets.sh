@@ -13,6 +13,7 @@ set -euo pipefail
 patterns=(
   'encrypted secre[t] key'                                # minisign and rsign key files
   '(^|[^A-Za-z0-9+/])RW(RTY0I[y]|QAAEI[y])[A-Za-z0-9+/]{40}' # the same without the comment line
+  '(^|[^A-Za-z0-9+/])U0(xTY0I[y]|wAAEI[y])[A-Za-z0-9+/]{40}' # the same of minisign 2 (SLH-DSA)
   '-----BEGI[N] [A-Z ]*PRIVATE KEY'                       # PEM, OpenSSH and PGP
   'gh[pousr]_[A-Za-z0-9]{36}'                             # GitHub tokens
   'github_pa[t]_[A-Za-z0-9_]{50}'
@@ -60,6 +61,8 @@ self_test() {
   expect found 'a minisign secret key'
   printf 'RW%s%s\n' RTY0Iy "$body" >notes.txt
   expect found 'a minisign secret key without its comment'
+  printf 'U0%s%s\n' xTY0Iy "$body" >notes.txt
+  expect found 'a minisign 2 secret key without its comment'
   printf -- '-----BEGIN %s KEY-----\n' 'RSA PRIVATE' >notes.txt
   expect found 'a PEM private key'
   echo x >lisek-main.key

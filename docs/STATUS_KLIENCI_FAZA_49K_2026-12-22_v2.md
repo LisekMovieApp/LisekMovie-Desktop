@@ -27,8 +27,8 @@ Listy prób mają przy każdym kroku oczekiwany skutek i miejsce na wynik, a na 
 **A. Klucze** (w folderze poza repozytorium, każdy z innym hasłem):
 ```
 winget install jedisct1.minisign
-minisign -G -p lisek-main.pub  -s lisek-main.key
-minisign -G -p lisek-spare.pub -s lisek-spare.key
+minisign -G -E -p lisek-main.pub  -s lisek-main.key
+minisign -G -E -p lisek-spare.pub -s lisek-spare.key
 ```
 Zawartość dwóch plików `.pub` trafia do `assets/update-keys/main.pub` i `assets/update-keys/spare.pub` na gałęzi
 `faza-49-k`. Pliki `.key` nie trafiają nigdzie: ani na GitHuba, ani na czat. Całość: `docs/RELEASE_SIGNING.md`.

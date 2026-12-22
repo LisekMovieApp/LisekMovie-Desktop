@@ -32,9 +32,13 @@ Debian/Ubuntu `sudo apt install minisign`.
 In a folder **outside** the repository:
 
 ```
-minisign -G -p lisek-main.pub  -s lisek-main.key
-minisign -G -p lisek-spare.pub -s lisek-spare.key
+minisign -G -E -p lisek-main.pub  -s lisek-main.key
+minisign -G -E -p lisek-spare.pub -s lisek-spare.key
 ```
+
+`-E` (minisign 2 and newer; leave it out in older versions, which do not know it) makes the
+classic Ed25519 key, whose `.pub` starts with `RW`. Without it minisign 2 makes a post-quantum
+key (`U0w…`). The app accepts both, but minisign 0.12 and older cannot use the new kind.
 
 minisign asks for a password for each key; use two different ones and keep them in a
 password manager.
