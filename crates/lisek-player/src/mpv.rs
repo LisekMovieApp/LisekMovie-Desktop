@@ -654,7 +654,9 @@ fn apply_property(
     id: u64,
     property: &ffi::MpvEventProperty,
 ) -> Changed {
-    // SAFETY: `data` matches `format` (mpv contract); NONE means unavailable.
+    // SAFETY (all four closures): `data` points to a value of the type that
+    // `format` names (mpv contract) until the next `mpv_wait_event`, and each
+    // closure reads it only for its own format. NONE means unavailable.
     let double =
         || (property.format == ffi::FORMAT_DOUBLE).then(|| unsafe { *property.data.cast::<f64>() });
     let flag = || {
@@ -665,6 +667,8 @@ fn apply_property(
         || (property.format == ffi::FORMAT_INT64).then(|| unsafe { *property.data.cast::<i64>() });
     let string = || {
         (property.format == ffi::FORMAT_STRING).then(|| unsafe {
+            // SAFETY: for FORMAT_STRING `data` holds a `char *` to a
+            // NUL-terminated string owned by mpv; it is copied right here.
             let p = *property.data.cast::<*const c_char>();
             CStr::from_ptr(p).to_string_lossy().into_owned()
         })

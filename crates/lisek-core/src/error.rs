@@ -86,6 +86,8 @@ pub enum ErrorKind {
     ServerBusy,
     /// The item or endpoint does not exist.
     NotFound,
+    /// The item is known, but its file is missing on the server.
+    FileUnavailable,
     /// The request was rejected as invalid.
     BadRequest,
     /// The server failed.
@@ -260,6 +262,7 @@ fn classify(status: u16, code: Option<&str>) -> ErrorKind {
         (426, _) | (_, Some("client_update_required")) => ErrorKind::UpdateRequired,
         (_, Some("transcode_capacity_reached")) => ErrorKind::ServerBusy,
         (403, _) => ErrorKind::Forbidden,
+        (404, Some("media_file_unavailable")) => ErrorKind::FileUnavailable,
         (404, _) => ErrorKind::NotFound,
         (429, _) => ErrorKind::RateLimited,
         (503, _) | (_, Some("server_not_ready")) => ErrorKind::ServerNotReady,
@@ -382,6 +385,8 @@ mod tests {
         );
         assert_eq!(e.kind(), ErrorKind::RateLimited);
         assert_eq!(e.retry_after(), Some(Duration::from_secs(17)));
+        let e = ApiError::from_response(404, None, br#"{"error_code":"media_file_unavailable"}"#);
+        assert_eq!(e.kind(), ErrorKind::FileUnavailable);
     }
 
     #[test]

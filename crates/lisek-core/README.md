@@ -30,7 +30,8 @@ Rules for this crate:
 | `tls` | `fingerprint`, `display_fingerprint`, `parse_fingerprint`; `CertificateIssue::{Untrusted, Changed}` carried by `ApiError::Certificate`. |
 | `probe_pinned(address, info, sha256)` | `probe` for a server whose certificate the user accepted. |
 | `ClientInfo` | Client name, device name, installation id and version; sent at login and in the `Authorization` header. |
-| `SessionToken` | Opaque session token with redacted `Debug`. Sessions last 30 days, without refresh. |
+| `SessionToken` | Opaque access or refresh token with redacted `Debug`. |
+| `Session`, `Tokens`, `TokenKeeper` | One signed-in session shared by all clients of a server (`ApiClient::with_session`). When the server refuses an expired access token (`401 invalid_token`), the client renews the session once for all waiting calls, hands the new tokens to the `TokenKeeper` and sends the call again. Servers without refresh tokens keep the classic 30-day session. |
 | `ApiError`, `ErrorKind` | Every failure. `kind()` gives a stable category for the UI (`InvalidCredentials`, `SessionExpired`, `PasswordChangeRequired`, `RateLimited` with `retry_after()`, `ServerNotReady`, `Connection`, `CertificateUntrusted`, `CertificateChanged`, ...). Both enums are `#[non_exhaustive]`: always keep a `_` arm. Status codes are mapped first, `error_code` second; a JSON body is never required. |
 | `SecretStore` | Trait for storing tokens (OS keyring on desktop, Android Keystore on Android). |
 
@@ -55,8 +56,8 @@ async fn sign_in(typed: &str, user: &str, password: &str) -> Result<(), Box<dyn 
     match client.login(user, password).await {
         Ok(login) if login.user.must_change_password => { /* show password change */ }
         Ok(_) => {
-            // keep client.token() in a SecretStore under a key derived from
-            // server.identity.key() and the user id
+            // to stay signed in after a restart, share a `Session` with a
+            // `TokenKeeper` that writes to a SecretStore (`with_session`)
         }
         Err(e) if e.kind() == ErrorKind::InvalidCredentials => { /* wrong password */ }
         Err(e) if e.kind() == ErrorKind::RateLimited => { /* wait e.retry_after() */ }

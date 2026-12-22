@@ -364,6 +364,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "error.forbidden" => ("Brak uprawnień.", "Not allowed."),
         "error.not_found" => ("Nie znaleziono.", "Not found."),
+        "error.file_unavailable" => (
+            "Ten materiał jest chwilowo niedostępny.",
+            "This title is temporarily unavailable.",
+        ),
         "error.bad_request" => (
             "Serwer odrzucił żądanie.",
             "The server rejected the request.",

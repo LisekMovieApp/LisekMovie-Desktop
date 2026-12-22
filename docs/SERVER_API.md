@@ -82,10 +82,20 @@ Errors (JSON `{error_code, message}`):
 
 ### Session lifecycle
 
-- Opaque token, stored server-side as a hash; **expires 30 days after login**
-  (`sessions.expires_at = now() + 30 days`). No sliding refresh, no refresh token.
-- Any request with an expired/revoked token gets `401 invalid_token`; missing token
-  gives `401 missing_token`. The client then shows the login screen for that server.
+- Without `"refresh": true` in the login body: one opaque token that **expires 30 days
+  after login**. Servers without the `refresh_tokens` feature ignore the field.
+- With it (all apps ask for it, also in `POST /api/auth/device/token`): the answer adds
+  `refresh_token`, `expires_in` (3600) and `refresh_expires_in` (60 days).
+  `POST /api/auth/refresh` with `{ "refresh_token" }` returns the next pair and moves the
+  60 days on; the old access token ends at once.
+- A refresh token works **once**. Presenting a spent one answers `401
+  refresh_token_reused` and ends the session, so an app must run one renewal at a time and
+  store the new pair before using it.
+- Any request with an expired/revoked token gets `401 invalid_token`; missing token gives
+  `401 missing_token`. On `invalid_token` the apps renew the session and send the call once
+  more; when the renewal is refused with 401 they show the login screen for that server. No
+  connection, 429 or 5xx during a renewal keeps the session.
+- `POST /api/auth/password` always answers with a classic 30-day token.
 - `must_change_password == true`: only `GET /api/auth/me`, `POST /api/auth/logout`,
   `POST /api/auth/password` accept the session; everything else answers
   `403 password_change_required`. The client must offer the password-change form

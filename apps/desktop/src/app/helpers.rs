@@ -21,6 +21,15 @@ pub(super) fn error_box<'a>(message: String) -> Element<'a, Message> {
         .into()
 }
 
+/// `45 s`, or whole minutes (rounded up) from 90 seconds on: `15 min`.
+fn wait_text(seconds: u64) -> String {
+    if seconds < 90 {
+        format!("{} s", seconds.max(1))
+    } else {
+        format!("{} min", seconds.div_ceil(60))
+    }
+}
+
 /// User-facing text for an API error.
 pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
     let key = match error.kind() {
@@ -32,10 +41,11 @@ pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
         ErrorKind::UpdateRequired => "error.update_required",
         ErrorKind::RateLimited => {
             let wait = error.retry_after().map(|d| d.as_secs()).unwrap_or(60);
-            return format!("{} {wait} s.", tr(lang, "error.rate_limited"));
+            return format!("{} {}.", tr(lang, "error.rate_limited"), wait_text(wait));
         }
         ErrorKind::ServerNotReady => "servers.not_ready",
         ErrorKind::NotFound => "error.not_found",
+        ErrorKind::FileUnavailable => "error.file_unavailable",
         ErrorKind::BadRequest => "error.bad_request",
         ErrorKind::ServerFailure => "error.server_failure",
         ErrorKind::ServerBusy => "error.server_busy",

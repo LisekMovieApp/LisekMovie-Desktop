@@ -1,10 +1,16 @@
 //! Everything the UI needs that is not UI: the saved server list, the secret
 //! store, the client identity, and building API clients for saved servers.
 
+use std::any::Any;
+use std::collections::HashMap;
+use std::fs::File;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use lisek_core::{ApiClient, ApiError, ClientInfo, LoginResponse, SecretStore, SessionToken};
+use lisek_core::{
+    ApiClient, ApiError, ClientInfo, LoginResponse, SecretError, SecretStore, Session,
+    SessionToken, TokenKeeper, Tokens,
+};
 use lisek_storage::{
     Account, AppDirs, Installation, KeyringStore, MemoryStore, ServerRecord, ServerStore,
 };
@@ -17,6 +23,9 @@ pub struct Services {
     /// Saved servers.
     pub store: ServerStore,
     secrets: Arc<dyn SecretStore>,
+    /// Sessions in use, by server. All clients of a server share one: its
+    /// refresh token works only once.
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// `false` when no OS keyring is available and sessions live in memory.
     pub persistent_secrets: bool,
     /// How this client introduces itself.
@@ -61,6 +70,7 @@ impl Services {
         Ok(Self {
             store,
             secrets,
+            sessions: Mutex::default(),
             persistent_secrets,
             info: ClientInfo::new(CLIENT_NAME, device_name(), installation.device_id),
             config,
@@ -90,19 +100,38 @@ impl Services {
             self.info.clone(),
             record.cert_sha256.clone(),
         )?;
-        Ok(match self.token(record) {
-            Some(token) => client.with_token(token),
+        Ok(match self.session(record) {
+            Some(session) => client.with_session(session),
             None => client,
         })
     }
 
-    fn token(&self, record: &ServerRecord) -> Option<SessionToken> {
-        match self.secrets.get(&record.secret_key()) {
-            Ok(token) => token.map(SessionToken::new),
-            Err(error) => {
-                tracing::warn!(%error, "cannot read session from the keyring");
-                None
-            }
+    fn session(&self, record: &ServerRecord) -> Option<Arc<Session>> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = sessions.get(&record.id)
+            && session.tokens().is_some()
+        {
+            return Some(session.clone());
+        }
+        let keeper = self.keeper(record);
+        let session = Arc::new(Session::new(keeper.load()?, Some(Arc::new(keeper))));
+        sessions.insert(record.id.clone(), session.clone());
+        Some(session)
+    }
+
+    fn keeper(&self, record: &ServerRecord) -> StoredTokens {
+        StoredTokens {
+            secrets: self.secrets.clone(),
+            key: record.secret_key(),
+            lock_file: self.config.join("session.lock"),
+        }
+    }
+
+    /// Stops using the session of a server; a renewal under way is dropped.
+    fn close_session(&self, server_id: &str) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = sessions.remove(server_id) {
+            session.close();
         }
     }
 
@@ -110,18 +139,23 @@ impl Services {
     pub fn has_session(&self, server_id: &str) -> bool {
         self.store
             .get(server_id)
-            .is_some_and(|r| r.account.is_some() && self.token(r).is_some())
+            .is_some_and(|r| r.account.is_some() && self.session(r).is_some())
     }
 
     /// Stores a new session (token in the keyring, account in the list).
     pub fn save_session(&mut self, server_id: &str, login: &LoginResponse) -> Result<(), String> {
+        self.close_session(server_id);
+        let record = self
+            .store
+            .get(server_id)
+            .ok_or_else(|| "unknown server".to_owned())?;
+        self.keeper(record)
+            .store(&Tokens::from(login))
+            .map_err(|e| e.to_string())?;
         let record = self
             .store
             .get_mut(server_id)
             .ok_or_else(|| "unknown server".to_owned())?;
-        self.secrets
-            .set(&record.secret_key(), login.token.expose())
-            .map_err(|e| e.to_string())?;
         record.last_username = Some(login.user.username.clone());
         record.account = Some(Account {
             user_id: login.user.id.clone(),
@@ -134,20 +168,21 @@ impl Services {
 
     /// Forgets the session of a server (keyring and account), keeping the server.
     pub fn clear_session(&mut self, server_id: &str) -> Result<(), String> {
+        self.close_session(server_id);
         if let Some(record) = self.store.get_mut(server_id) {
             record.account = None;
-            let key = record.secret_key();
-            self.secrets.delete(&key).map_err(|e| e.to_string())?;
+        }
+        if let Some(record) = self.store.get(server_id) {
+            self.keeper(record).delete().map_err(|e| e.to_string())?;
         }
         self.store.save().map_err(|e| e.to_string())
     }
 
     /// Removes a server and its session.
     pub fn remove_server(&mut self, server_id: &str) -> Result<(), String> {
+        self.close_session(server_id);
         if let Some(record) = self.store.remove(server_id) {
-            self.secrets
-                .delete(&record.secret_key())
-                .map_err(|e| e.to_string())?;
+            self.keeper(&record).delete().map_err(|e| e.to_string())?;
             if let Some(dir) = self.image_dir(server_id)
                 && dir.exists()
                 && let Err(error) = std::fs::remove_dir_all(&dir)
@@ -174,6 +209,72 @@ impl Services {
     }
 }
 
+/// The tokens of one server in the secret store: the access token under the
+/// server's key (as before refresh tokens), the refresh token next to it.
+struct StoredTokens {
+    secrets: Arc<dyn SecretStore>,
+    key: String,
+    /// Locked by the copy of the app that renews a session.
+    lock_file: PathBuf,
+}
+
+impl StoredTokens {
+    fn refresh_key(&self) -> String {
+        format!("{}/refresh", self.key)
+    }
+
+    fn store(&self, tokens: &Tokens) -> Result<(), SecretError> {
+        // The refresh token first: with it alone the session can go on.
+        match &tokens.refresh {
+            Some(refresh) => self.secrets.set(&self.refresh_key(), refresh.expose())?,
+            None => self.secrets.delete(&self.refresh_key())?,
+        }
+        self.secrets.set(&self.key, tokens.access.expose())
+    }
+
+    fn delete(&self) -> Result<(), SecretError> {
+        self.secrets.delete(&self.refresh_key())?;
+        self.secrets.delete(&self.key)
+    }
+
+    fn read(&self, key: &str) -> Option<SessionToken> {
+        match self.secrets.get(key) {
+            Ok(token) => token.map(SessionToken::new),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read session from the keyring");
+                None
+            }
+        }
+    }
+}
+
+impl TokenKeeper for StoredTokens {
+    fn load(&self) -> Option<Tokens> {
+        Some(Tokens {
+            access: self.read(&self.key)?,
+            refresh: self.read(&self.refresh_key()),
+        })
+    }
+
+    fn save(&self, tokens: &Tokens) {
+        if let Err(error) = self.store(tokens) {
+            tracing::warn!(%error, "cannot store the renewed session");
+        }
+    }
+
+    fn lock(&self) -> Option<Box<dyn Any + Send>> {
+        // The system releases the lock when the file is closed, also after a crash.
+        let locked = File::create(&self.lock_file).and_then(|f| f.lock().map(|()| f));
+        match locked {
+            Ok(file) => Some(Box::new(file)),
+            Err(error) => {
+                tracing::warn!(%error, "cannot lock the session file");
+                None
+            }
+        }
+    }
+}
+
 /// Human-readable name of this computer, shown to server administrators next
 /// to the session. Falls back to a generic name.
 fn device_name() -> String {
@@ -189,4 +290,39 @@ fn device_name() -> String {
         .or_else(from_file)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Desktop".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_tokens_round_trip_and_old_sessions_still_load() {
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::default());
+        let keeper = StoredTokens {
+            secrets: secrets.clone(),
+            key: "session/a".to_owned(),
+            lock_file: PathBuf::new(),
+        };
+        // Written by versions before refresh tokens.
+        secrets.set("session/a", "classic").unwrap();
+        let old = Tokens {
+            access: SessionToken::new("classic"),
+            refresh: None,
+        };
+        assert_eq!(keeper.load(), Some(old.clone()));
+
+        let new = Tokens {
+            access: SessionToken::new("a1"),
+            refresh: Some(SessionToken::new("r1")),
+        };
+        keeper.store(&new).unwrap();
+        assert_eq!(keeper.load(), Some(new));
+        // A password change ends with a 30-day session again.
+        keeper.store(&old).unwrap();
+        assert_eq!(keeper.load(), Some(old));
+        keeper.delete().unwrap();
+        assert_eq!(keeper.load(), None);
+        assert_eq!(secrets.get("session/a/refresh").unwrap(), None);
+    }
 }

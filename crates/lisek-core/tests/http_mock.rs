@@ -1,8 +1,10 @@
 //! API client against a local mock server (no network, no real server).
 
+use std::sync::Arc;
+
 use lisek_core::{
-    ApiClient, ApiError, ApiLevel, ClientInfo, ConnectError, ErrorKind, ServerAddress,
-    SessionToken, connect,
+    ApiClient, ApiError, ApiLevel, ClientInfo, ConnectError, ErrorKind, ServerAddress, Session,
+    SessionToken, TokenKeeper, Tokens, connect,
 };
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, method, path};
@@ -123,7 +125,7 @@ async fn login_sends_client_info_and_keeps_token() {
     let mut client = client(&server);
     let login = client.login(" alice ", "pw").await.unwrap();
     assert_eq!(login.user.username, "alice");
-    assert_eq!(client.token(), Some(&SessionToken::new("tok-1")));
+    assert_eq!(client.token(), Some(SessionToken::new("tok-1")));
     let me = client.me().await.unwrap();
     assert_eq!(me.server_language, "pl");
 }
@@ -805,4 +807,222 @@ async fn blocked_device_and_old_app_errors() {
         .await;
     let error = client(&server).login("alice", "pw").await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UpdateRequired);
+}
+
+// ---- renewing the session ---------------------------------------------------
+
+/// Tokens "on disk", shared by copies of the app.
+#[derive(Default)]
+struct Disk(std::sync::Mutex<Option<Tokens>>);
+
+impl TokenKeeper for Disk {
+    fn load(&self) -> Option<Tokens> {
+        self.0.lock().unwrap().clone()
+    }
+    fn save(&self, tokens: &Tokens) {
+        *self.0.lock().unwrap() = Some(tokens.clone());
+    }
+}
+
+fn tokens(access: &str, refresh: &str) -> Tokens {
+    Tokens {
+        access: SessionToken::new(access),
+        refresh: Some(SessionToken::new(refresh)),
+    }
+}
+
+/// `/api/libraries` accepts only `Token="new"`.
+async fn renewing_server(refresh: ResponseTemplate, times: u64) -> MockServer {
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/libraries"))
+        .respond_with(|req: &wiremock::Request| {
+            let auth = req.headers["authorization"].to_str().unwrap();
+            if auth.contains("Token=\"new\"") {
+                ResponseTemplate::new(200).set_body_json(json!([]))
+            } else {
+                ResponseTemplate::new(401).set_body_json(json!({"error_code":"invalid_token"}))
+            }
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/refresh"))
+        .and(body_partial_json(json!({"refresh_token": "r1"})))
+        .respond_with(refresh)
+        .expect(times)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn renewed() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_delay(std::time::Duration::from_millis(50))
+        .set_body_json(
+            json!({"token": "new", "refresh_token": "r2", "expires_in": 3600, "user": user()}),
+        )
+}
+
+fn with_disk(server: &MockServer, disk: &Arc<Disk>) -> ApiClient {
+    let stored = disk.load().unwrap();
+    client(server).with_session(Arc::new(Session::new(stored, Some(disk.clone()))))
+}
+
+#[tokio::test]
+async fn expired_token_is_renewed_once_for_all_calls() {
+    let server = renewing_server(renewed(), 1).await;
+    let disk = Arc::new(Disk(std::sync::Mutex::new(Some(tokens("old", "r1")))));
+    let c = with_disk(&server, &disk);
+    let calls: Vec<_> = (0..8)
+        .map(|_| {
+            let c = c.clone();
+            tokio::spawn(async move { c.libraries().await })
+        })
+        .collect();
+    for call in calls {
+        call.await.unwrap().unwrap();
+    }
+    assert_eq!(disk.load(), Some(tokens("new", "r2")));
+    assert_eq!(c.token(), Some(SessionToken::new("new")));
+}
+
+#[tokio::test]
+async fn renewed_tokens_are_kept_when_the_caller_goes_away() {
+    let server = renewing_server(renewed(), 1).await;
+    let disk = Arc::new(Disk(std::sync::Mutex::new(Some(tokens("old", "r1")))));
+    let c = with_disk(&server, &disk);
+    let call = tokio::spawn({
+        let c = c.clone();
+        async move { c.libraries().await }
+    });
+    while !server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .any(|r| r.url.path() == "/api/auth/refresh")
+    {
+        tokio::task::yield_now().await;
+    }
+    call.abort();
+    c.libraries().await.unwrap();
+    assert_eq!(disk.load(), Some(tokens("new", "r2")));
+}
+
+#[tokio::test]
+async fn tokens_renewed_by_another_copy_are_taken_over() {
+    let server = renewing_server(renewed(), 0).await;
+    let disk = Arc::new(Disk(std::sync::Mutex::new(Some(tokens("old", "r1")))));
+    let c = with_disk(&server, &disk);
+    disk.save(&tokens("new", "r2"));
+    c.libraries().await.unwrap();
+}
+
+/// Two copies of the app with the same stored tokens, kept apart by a file lock.
+struct SharedDisk {
+    disk: Arc<Disk>,
+    file: std::path::PathBuf,
+}
+
+impl TokenKeeper for SharedDisk {
+    fn load(&self) -> Option<Tokens> {
+        self.disk.load()
+    }
+    fn save(&self, tokens: &Tokens) {
+        self.disk.save(tokens);
+    }
+    fn lock(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        let file = std::fs::File::create(&self.file).unwrap();
+        file.lock().unwrap();
+        Some(Box::new(file))
+    }
+}
+
+#[tokio::test]
+async fn two_copies_of_the_app_renew_once() {
+    let slow = renewed().set_delay(std::time::Duration::from_millis(200));
+    let server = renewing_server(slow, 1).await;
+    let disk = Arc::new(Disk(std::sync::Mutex::new(Some(tokens("old", "r1")))));
+    let file = std::env::temp_dir().join(format!("lisek-core-{}.lock", std::process::id()));
+    let copy = || {
+        let keeper = SharedDisk {
+            disk: disk.clone(),
+            file: file.clone(),
+        };
+        client(&server).with_session(Arc::new(Session::new(
+            tokens("old", "r1"),
+            Some(Arc::new(keeper)),
+        )))
+    };
+    let (a, b) = (copy(), copy());
+    let (first, second) = tokio::join!(a.libraries(), b.libraries());
+    first.unwrap();
+    second.unwrap();
+    let _ = std::fs::remove_file(file);
+}
+
+#[tokio::test]
+async fn refused_refresh_ends_the_session_and_is_not_repeated() {
+    let refused =
+        ResponseTemplate::new(401).set_body_json(json!({"error_code":"refresh_token_reused"}));
+    let server = renewing_server(refused, 1).await;
+    let c = client(&server).with_session(Arc::new(Session::new(tokens("old", "r1"), None)));
+    for _ in 0..3 {
+        assert_eq!(
+            c.libraries().await.unwrap_err().kind(),
+            ErrorKind::SessionExpired
+        );
+    }
+}
+
+#[tokio::test]
+async fn server_trouble_during_a_refresh_keeps_the_session() {
+    let server = renewing_server(ResponseTemplate::new(503), 1).await;
+    let c = client(&server).with_session(Arc::new(Session::new(tokens("old", "r1"), None)));
+    assert_eq!(
+        c.libraries().await.unwrap_err().kind(),
+        ErrorKind::ServerNotReady
+    );
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/refresh"))
+        .respond_with(renewed())
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/libraries"))
+        .respond_with(|req: &wiremock::Request| {
+            match req.headers["authorization"].to_str().unwrap() {
+                a if a.contains("Token=\"new\"") => {
+                    ResponseTemplate::new(200).set_body_json(json!([]))
+                }
+                _ => {
+                    ResponseTemplate::new(401).set_body_json(json!({"error_code":"invalid_token"}))
+                }
+            }
+        })
+        .mount(&server)
+        .await;
+    c.libraries().await.unwrap();
+}
+
+#[tokio::test]
+async fn login_asks_for_a_refresh_token_and_uses_it() {
+    let server = renewing_server(renewed(), 1).await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/login"))
+        .and(body_partial_json(json!({"refresh": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"token": "old", "refresh_token": "r1", "expires_in": 3600, "user": user()}),
+        ))
+        .mount(&server)
+        .await;
+    let mut c = client(&server);
+    let login = c.login("alice", "pw").await.unwrap();
+    assert!(
+        !format!("{login:?}").contains("r1"),
+        "tokens are not logged"
+    );
+    c.libraries().await.unwrap();
 }

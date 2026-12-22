@@ -64,7 +64,7 @@ async fn live_login_me_logout() {
     let libraries: serde_json::Value = client.get_json("api/libraries").await.expect("libraries");
     assert!(libraries.is_array() || libraries.is_object());
 
-    let token = client.token().cloned().expect("token");
+    let token = client.token().expect("token");
     client.logout().await.expect("logout");
     assert!(client.token().is_none());
 
@@ -264,4 +264,53 @@ async fn live_hello_and_device_code() {
             lisek_core::DevicePoll::Pending
         );
     }
+}
+
+/// An expired access token is renewed once for calls made at the same time,
+/// and a spent refresh token ends the session.
+#[tokio::test]
+async fn live_session_renewal() {
+    use lisek_core::{Session, SessionToken, Tokens};
+    use std::sync::Arc;
+    let Some(live) = live() else { return };
+    let probe = connect(&live.url, &info()).await.expect("test server");
+    let mut client = ApiClient::new(probe.identity.address, info()).unwrap();
+    let login = client.login(&live.user, &live.pass).await.expect("login");
+    let Some(refresh) = login.refresh_token else {
+        eprintln!("this server has no refresh tokens: skipped");
+        client.logout().await.expect("logout");
+        return;
+    };
+    // The server answers an unknown token like an expired one.
+    let expired = || {
+        client.clone().with_session(Arc::new(Session::new(
+            Tokens {
+                access: SessionToken::new("expired"),
+                refresh: Some(refresh.clone()),
+            },
+            None,
+        )))
+    };
+    let renewed = expired();
+    let (a, b, c) = tokio::join!(renewed.me(), renewed.libraries(), renewed.home());
+    a.expect("me");
+    b.expect("libraries");
+    c.expect("home");
+    // The renewal replaced the access token of the login.
+    let old = client.clone().with_token(login.token);
+    assert_eq!(
+        old.me().await.unwrap_err().kind(),
+        ErrorKind::SessionExpired
+    );
+    renewed.me().await.expect("the new token works");
+
+    // Another holder of the spent refresh token: the whole session ends.
+    assert_eq!(
+        expired().me().await.unwrap_err().kind(),
+        ErrorKind::SessionExpired
+    );
+    assert_eq!(
+        renewed.me().await.unwrap_err().kind(),
+        ErrorKind::SessionExpired
+    );
 }

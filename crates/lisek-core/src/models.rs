@@ -116,11 +116,14 @@ impl fmt::Debug for SessionToken {
 /// `POST /api/auth/login` and `POST /api/auth/password` answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginResponse {
-    /// New session token. Valid for 30 days (this client does not ask the
-    /// server for refresh tokens).
+    /// New access token. Lives an hour when there is a `refresh_token`,
+    /// otherwise (older servers, password changes) 30 days.
     pub token: SessionToken,
     /// The account.
     pub user: User,
+    /// Renews `token`; works once (`POST /api/auth/refresh`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<SessionToken>,
 }
 
 /// `GET /api/client/hello` (server API 1). Every field is optional so a

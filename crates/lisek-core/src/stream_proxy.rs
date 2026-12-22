@@ -56,16 +56,17 @@ struct Upstream {
     http: reqwest::Client,
     server: ServerAddress,
     secret: String,
-    /// Session header added to every upstream request (music streams), so
-    /// the token never reaches the media engine.
-    session: Option<reqwest::header::HeaderValue>,
+    client: ApiClient,
+    /// Adds the session header to every upstream request (music streams),
+    /// so the token never reaches the media engine.
+    with_session: bool,
 }
 
 impl StreamProxy {
     /// Starts a proxy for `client`'s server. Must be called inside a Tokio
     /// runtime.
     pub async fn start(client: &ApiClient) -> Result<Self, ApiError> {
-        Self::start_inner(client, None).await
+        Self::start_inner(client, false).await
     }
 
     /// Like [`StreamProxy::start`], but every upstream request also carries
@@ -73,14 +74,11 @@ impl StreamProxy {
     /// rather than a ticket (music). Also worth it for plain `http`
     /// servers: the token stays out of the player's URLs and logs.
     pub async fn start_with_session(client: &ApiClient) -> Result<Self, ApiError> {
-        let session = client.session_header()?;
-        Self::start_inner(client, Some(session)).await
+        client.session_header()?;
+        Self::start_inner(client, true).await
     }
 
-    async fn start_inner(
-        client: &ApiClient,
-        session: Option<reqwest::header::HeaderValue>,
-    ) -> Result<Self, ApiError> {
+    async fn start_inner(client: &ApiClient, with_session: bool) -> Result<Self, ApiError> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| ApiError::Setup(format!("stream proxy: {e}")))?;
@@ -92,7 +90,8 @@ impl StreamProxy {
             http: client.streaming_http()?,
             server: client.address().clone(),
             secret: secret.clone(),
-            session,
+            client: client.clone(),
+            with_session,
         });
         let task = tokio::spawn(async move {
             loop {
@@ -152,16 +151,24 @@ async fn serve(mut stream: TcpStream, upstream: &Upstream) -> std::io::Result<()
         reqwest::Method::GET
     };
     let mut builder = upstream.http.request(method, url);
-    if let Some(session) = &upstream.session {
-        builder = builder.header(reqwest::header::AUTHORIZATION, session.clone());
+    if upstream.with_session {
+        // Read for every request: the token changes while the app runs.
+        let Ok(session) = upstream.client.session_header() else {
+            return respond(&mut stream, 401, "Unauthorized").await;
+        };
+        builder = builder.header(reqwest::header::AUTHORIZATION, session);
     }
     if let Some(range) = request.range {
         builder = builder.header(reqwest::header::RANGE, range);
     }
-    let mut response = match builder.send().await {
+    let sent = match builder.build() {
+        Ok(request) => upstream.client.execute_with(&upstream.http, request).await,
+        Err(error) => Err(ApiError::from_reqwest(&error)),
+    };
+    let mut response = match sent {
         Ok(response) => response,
         Err(error) => {
-            tracing::debug!(error = %ApiError::from_reqwest(&error), "stream proxy upstream failed");
+            tracing::debug!(%error, "stream proxy upstream failed");
             return respond(&mut stream, 502, "Bad Gateway").await;
         }
     };

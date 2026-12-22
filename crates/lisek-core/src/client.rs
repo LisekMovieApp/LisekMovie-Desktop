@@ -33,6 +33,7 @@ use crate::music::{
 use crate::playback::{
     NextEpisode, PlaybackProgress, ProgressAck, StartRequest, StartResponse, TrickplayManifest,
 };
+use crate::session::{Session, Tokens};
 use crate::tls::LisekVerifier;
 
 /// Time allowed to open a connection.
@@ -42,8 +43,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Client for one server. Cheap to clone; clones share the connection pool.
 ///
-/// Holds at most one session token. The token is never logged; `Debug` only
-/// says whether there is one.
+/// Holds at most one session, shared by its clones. An expired access token
+/// is renewed when the server refuses it, and the call is sent again. Tokens
+/// are never logged; `Debug` only says whether there is a session.
 #[derive(Clone)]
 pub struct ApiClient {
     http: reqwest::Client,
@@ -51,7 +53,7 @@ pub struct ApiClient {
     pin: Option<String>,
     address: ServerAddress,
     info: Arc<ClientInfo>,
-    token: Option<SessionToken>,
+    session: Option<Arc<Session>>,
     /// Widths the server makes smaller copies of pictures in
     /// (`image_variants` in `/api/client/hello`, server Faza 41); learned
     /// on the first picture, empty for older servers.
@@ -69,7 +71,7 @@ impl fmt::Debug for ApiClient {
             .field("address", &self.address.as_str())
             .field("client", &self.info.client)
             .field("pinned", &self.pin.is_some())
-            .field("signed_in", &self.token.is_some())
+            .field("signed_in", &self.token().is_some())
             .finish()
     }
 }
@@ -101,7 +103,7 @@ impl ApiClient {
             pin,
             address,
             info: Arc::new(info),
-            token: None,
+            session: None,
             image_steps: Arc::new(std::sync::OnceLock::new()),
             features: Arc::new(std::sync::OnceLock::new()),
             hello_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -122,18 +124,27 @@ impl ApiClient {
 
     /// Same client with a session token (e.g. read from secure storage).
     pub fn with_token(mut self, token: SessionToken) -> Self {
-        self.token = Some(token);
+        self.keep(Tokens {
+            access: token,
+            refresh: None,
+        });
         self
     }
 
-    /// Replaces or clears the session token.
-    pub fn set_token(&mut self, token: Option<SessionToken>) {
-        self.token = token;
+    /// Same client with a session shared with other clients of this server.
+    pub fn with_session(mut self, session: Arc<Session>) -> Self {
+        self.session = Some(session);
+        self
     }
 
-    /// Current session token, if signed in.
-    pub fn token(&self) -> Option<&SessionToken> {
-        self.token.as_ref()
+    /// Current access token, if signed in.
+    pub fn token(&self) -> Option<SessionToken> {
+        Some(self.session.as_ref()?.tokens()?.access)
+    }
+
+    /// Starts a new session of its own with `tokens`.
+    fn keep(&mut self, tokens: Tokens) {
+        self.session = Some(Arc::new(Session::new(tokens, None)));
     }
 
     /// The server's base address.
@@ -229,10 +240,9 @@ impl ApiClient {
     /// `interval` seconds (plus 5 after [`DevicePoll::SlowDown`]). On
     /// [`DevicePoll::Approved`] the client keeps the new token.
     ///
-    /// Asks for the classic long-lived token (`refresh: false`), which this
-    /// client stores like a password-login token.
+    /// Asks for a refresh token, like [`Self::login`].
     pub async fn poll_device_code(&mut self, device_code: &str) -> Result<DevicePoll, ApiError> {
-        let body = serde_json::json!({ "device_code": device_code, "refresh": false });
+        let body = serde_json::json!({ "device_code": device_code, "refresh": true });
         let result = self
             .send::<LoginResponse>(
                 self.request(Method::POST, "api/auth/device/token")
@@ -241,7 +251,7 @@ impl ApiClient {
             .await;
         match result {
             Ok(login) => {
-                self.token = Some(login.token.clone());
+                self.keep(Tokens::from(&login));
                 Ok(DevicePoll::Approved(Box::new(login)))
             }
             Err(ApiError::Http {
@@ -279,6 +289,8 @@ impl ApiClient {
             arch: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             os_version: Option<&'a str>,
+            /// Servers with API 1 then add a refresh token to the answer.
+            refresh: bool,
         }
         let body = Body {
             username: username.trim(),
@@ -290,11 +302,12 @@ impl ApiClient {
             platform: &self.info.platform,
             arch: &self.info.arch,
             os_version: self.info.os_version.as_deref(),
+            refresh: true,
         };
         let response: LoginResponse = self
             .send(self.request(Method::POST, "api/auth/login").json(&body))
             .await?;
-        self.token = Some(response.token.clone());
+        self.keep(Tokens::from(&response));
         Ok(response)
     }
 
@@ -358,16 +371,18 @@ impl ApiClient {
             new_password,
         });
         let response: LoginResponse = self.send(request).await?;
-        self.token = Some(response.token.clone());
+        self.keep(Tokens::from(&response));
         Ok(response)
     }
 
     /// `POST /api/auth/logout`. The local token is dropped even if the server
     /// cannot be reached; the error is still returned.
     pub async fn logout(&mut self) -> Result<(), ApiError> {
-        let request = self.authed(Method::POST, "api/auth/logout");
-        self.token = None;
-        let response: Result<serde_json::Value, _> = self.send(request?).await;
+        let request = self.authed(Method::POST, "api/auth/logout")?;
+        let response: Result<serde_json::Value, _> = self.send(request).await;
+        if let Some(session) = self.session.take() {
+            session.close();
+        }
         match response {
             Ok(_) => Ok(()),
             // Already gone on the server: that is what we wanted.
@@ -630,7 +645,7 @@ impl ApiClient {
         if let Some(date) = last_modified {
             request = request.header(IF_MODIFIED_SINCE, date);
         }
-        let response = request.send().await.map_err(|e| self.map_error(&e))?;
+        let response = self.execute(request).await?;
         let status = response.status();
         if status == reqwest::StatusCode::NOT_MODIFIED {
             return Ok(ImageResponse::NotModified);
@@ -933,10 +948,8 @@ impl ApiClient {
     /// the session in the header. Refuses bodies over `max_bytes`.
     pub async fn file_bytes(&self, path: &str, max_bytes: u64) -> Result<Vec<u8>, ApiError> {
         let response = self
-            .authed(Method::GET, path.trim_start_matches('/'))?
-            .send()
-            .await
-            .map_err(|e| self.map_error(&e))?;
+            .execute(self.authed(Method::GET, path.trim_start_matches('/'))?)
+            .await?;
         let status = response.status();
         if response.content_length().is_some_and(|l| l > max_bytes) {
             return Err(ApiError::Decode("file_too_large".to_owned()));
@@ -963,8 +976,8 @@ impl ApiClient {
     /// The `Authorization` header value of this session, for the stream
     /// proxy. A credential: do not log it.
     pub(crate) fn session_header(&self) -> Result<HeaderValue, ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::NotSignedIn)?;
-        let mut value = HeaderValue::from_str(&authorization(&self.info, token))
+        let token = self.token().ok_or(ApiError::NotSignedIn)?;
+        let mut value = HeaderValue::from_str(&authorization(&self.info, &token))
             .map_err(|_| ApiError::Setup("token is not a valid header value".to_owned()))?;
         value.set_sensitive(true);
         Ok(value)
@@ -1063,8 +1076,107 @@ impl ApiClient {
         Ok(self.request(method, path).header(AUTHORIZATION, value))
     }
 
-    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+    /// Sends a request. When the server refuses its access token, renews the
+    /// session and sends it once more.
+    async fn execute(&self, request: RequestBuilder) -> Result<reqwest::Response, ApiError> {
+        let request = request.build().map_err(|e| self.map_error(&e))?;
+        self.execute_with(&self.http, request).await
+    }
+
+    /// [`Self::execute`] on another connection pool (media streams).
+    pub(crate) async fn execute_with(
+        &self,
+        http: &reqwest::Client,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, ApiError> {
+        let sent = request.headers().get(AUTHORIZATION).cloned();
+        let again = request.try_clone();
+        let response = http
+            .execute(request)
+            .await
+            .map_err(|e| self.map_error(&e))?;
+        let (Some(sent), Some(mut again)) = (sent, again) else {
+            return Ok(response);
+        };
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED || !self.renewable(&sent) {
+            return Ok(response);
+        }
+        // Other 401 answers (a wrong current password) are not about the token.
+        let body = response.bytes().await.map_err(|e| self.map_error(&e))?;
+        let refused = ApiError::from_response(401, None, &body);
+        if !matches!(&refused, ApiError::Http { code: Some(c), .. } if c == "invalid_token") {
+            return Err(refused);
+        }
+        self.renew_session(sent).await?;
+        again
+            .headers_mut()
+            .insert(AUTHORIZATION, self.session_header()?);
+        http.execute(again).await.map_err(|e| self.map_error(&e))
+    }
+
+    /// Whether a call refused with the header `sent` may succeed with newer
+    /// tokens: there are some already, or a refresh token to get them.
+    fn renewable(&self, sent: &HeaderValue) -> bool {
+        self.session
+            .as_ref()
+            .and_then(|s| s.tokens())
+            .is_some_and(|t| t.refresh.is_some())
+            || self.session_header().is_ok_and(|now| now != *sent)
+    }
+
+    /// Renews the session after the header `refused` was turned down. Runs
+    /// on its own task: the answer carries the only valid refresh token, so
+    /// it must be stored even if the caller stops waiting.
+    async fn renew_session(&self, refused: HeaderValue) -> Result<(), ApiError> {
+        let client = self.clone();
+        tokio::spawn(async move { client.renew(&refused).await })
+            .await
+            .map_err(|e| ApiError::Setup(e.to_string()))?
+    }
+
+    async fn renew(&self, refused: &HeaderValue) -> Result<(), ApiError> {
+        let session = self.session.as_ref().ok_or(ApiError::NotSignedIn)?;
+        let _one_at_a_time = session.gate.lock().await;
+        // Renewed meanwhile by another call, or by another copy of the app.
+        if self.session_header()? != *refused {
+            return Ok(());
+        }
+        let _one_copy_at_a_time = session.lock_stored().await;
+        if session.adopt_stored().await && self.session_header()? != *refused {
+            return Ok(());
+        }
+        let refresh = session.tokens().and_then(|t| t.refresh);
+        let expired = || ApiError::from_response(401, None, br#"{"error_code":"invalid_token"}"#);
+        let refresh = refresh.ok_or_else(expired)?;
+        let request = self
+            .request(Method::POST, "api/auth/refresh")
+            .json(&serde_json::json!({ "refresh_token": refresh.expose() }));
         let response = request.send().await.map_err(|e| self.map_error(&e))?;
+        match self.read_json::<LoginResponse>(response).await {
+            Ok(login) => {
+                session.renewed(Tokens::from(&login)).await;
+                Ok(())
+            }
+            Err(e) => {
+                // Only a clear refusal ends the session. No connection or a
+                // busy server is that error, and a later call tries again.
+                if e.status() == Some(401) {
+                    session.drop_refresh();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+        let response = self.execute(request).await?;
+        self.read_json(response).await
+    }
+
+    async fn read_json<T: DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, ApiError> {
         let status = response.status();
         let retry_after = response
             .headers()
