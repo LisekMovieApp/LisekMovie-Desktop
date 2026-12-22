@@ -7,7 +7,7 @@ use lisek_core::{FileMark, MediaItem};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
-use super::widgets::{CardBadge, card_badge, progress_bar};
+use super::widgets::{CardBadge, card_badge, fit_line, progress_bar};
 use super::{Browser, CARD_H, CARD_W, LOAD_AHEAD, Message, POSTER_H, POSTER_W};
 use crate::images::{Shape, wide_key};
 
@@ -90,7 +90,7 @@ impl Browser {
         message: Message,
     ) -> Element<'a, Message> {
         let mut lines = column![
-            text(title.to_owned())
+            text(fit_line(title, font::SM, CARD_W - 2.0 * gap::S2))
                 .size(font::SM)
                 .color(color::TEXT_PRIMARY)
                 .wrapping(text::Wrapping::None),
@@ -247,7 +247,7 @@ impl Browser {
             poster.push(self.file_badge(mark, width));
         }
         let mut caption = column![
-            text(item.title.as_str())
+            text(fit_line(&item.title, font::SM, width))
                 .size(font::SM)
                 .color(color::TEXT_PRIMARY)
                 .wrapping(text::Wrapping::None),

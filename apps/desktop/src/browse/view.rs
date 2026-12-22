@@ -57,6 +57,15 @@ impl Browser {
             .into()
     }
 
+    pub fn resize(&mut self, width: f32, height: f32) {
+        if self.width != width {
+            // Rows that still do not fit report their new size.
+            self.rows.clear();
+        }
+        self.width = width;
+        self.height = height;
+    }
+
     pub(super) fn padded<'a>(
         &self,
         inner: impl Into<Element<'a, Message>>,

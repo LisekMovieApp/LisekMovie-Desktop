@@ -84,6 +84,8 @@ const HERO_ITEMS: usize = 5;
 const HERO_ROTATE: Duration = Duration::from_secs(9);
 
 /// How far the home rows reach up into the hero's bottom fade (web `-mt-32`).
+/// Entry of the subtitle list that leaves the choice to the settings.
+const SUBTITLES_AUTO: &str = "auto";
 const HERO_OVERLAP: f32 = 128.0;
 
 /// Detail page: backdrop band, poster and how far the poster reaches up

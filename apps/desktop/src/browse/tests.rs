@@ -39,3 +39,19 @@ fn continue_images() {
     entry.item_type = "movie".into();
     assert_eq!(continue_image(&entry), "/api/media/abc/backdrop");
 }
+
+#[test]
+fn long_lines_end_with_an_ellipsis() {
+    use super::widgets::fit_line;
+    assert_eq!(fit_line("Vinci", 14.0, 200.0), "Vinci");
+    let cut = fit_line(
+        "Bardzo długi tytuł filmu, który się nie mieści",
+        14.0,
+        160.0,
+    );
+    assert!(
+        cut.ends_with('…') && cut.starts_with("Bardzo długi"),
+        "{cut}"
+    );
+    assert!(cut.chars().count() < 30, "{cut}");
+}

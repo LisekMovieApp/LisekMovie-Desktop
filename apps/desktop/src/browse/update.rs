@@ -9,7 +9,7 @@ use super::home::hero_items;
 use super::widgets::{self, error_text, person_image, to_top};
 use super::{
     Browser, HERO_ROTATE, ItemExtras, Load, Message, Page, RowScroll, SEARCH_DELAY, SEARCH_INPUT,
-    SEARCH_LIMIT, SearchState,
+    SEARCH_LIMIT, SUBTITLES_AUTO, SearchState,
 };
 use crate::images::Shape;
 use lisek_ui::theme::tokens::space as gap;
@@ -338,7 +338,7 @@ impl Browser {
             }
             Message::PickSubtitle(choice) => {
                 if let Page::Item(state) = &mut self.page {
-                    state.subtitle_pick = Some(choice.id);
+                    state.subtitle_pick = (choice.id != SUBTITLES_AUTO).then_some(choice.id);
                 }
                 Task::none()
             }

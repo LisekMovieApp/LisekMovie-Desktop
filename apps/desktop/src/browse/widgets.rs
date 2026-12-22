@@ -79,10 +79,10 @@ impl super::Browser {
                 )
             })
             .width(Length::Fill);
-        // Before the row reports its size: at the start, more to the right.
+        // A row that fits its window never reports a size.
         let state = self.rows.get(key).copied();
         let more_left = state.is_some_and(|row| row.x > 1.0);
-        let more_right = state.is_none_or(|row| row.x < row.max - 1.0);
+        let more_right = state.is_some_and(|row| row.x < row.max - 1.0);
         let arrows = row![
             arrow(key, -1.0, more_left),
             Space::new().width(Length::Fill),
@@ -355,9 +355,10 @@ pub(super) fn tip_owned<'a>(label: String) -> Element<'a, Message> {
 }
 
 /// "Polski · E-AC-3 · 5.1" for an audio track.
-pub(super) fn audio_label(track: &lisek_core::AudioOption) -> String {
+pub(super) fn audio_label(lang: Lang, track: &lisek_core::AudioOption) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(name) = track.title.clone().or(track.language.clone()) {
+    if let Some(name) = crate::names::track(lang, track.language.as_deref(), track.title.as_deref())
+    {
         parts.push(name);
     }
     if let Some(codec) = track.codec.as_deref().filter(|c| !c.is_empty()) {
@@ -377,9 +378,10 @@ pub(super) fn audio_label(track: &lisek_core::AudioOption) -> String {
 }
 
 /// "Polski · SRT" for a subtitle track.
-pub(super) fn subtitle_label(track: &lisek_core::SubtitleOption) -> String {
+pub(super) fn subtitle_label(lang: Lang, track: &lisek_core::SubtitleOption) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(name) = track.title.clone().or(track.language.clone()) {
+    if let Some(name) = crate::names::track(lang, track.language.as_deref(), track.title.as_deref())
+    {
         parts.push(name);
     }
     if let Some(codec) = track.codec.as_deref().filter(|c| !c.is_empty()) {
@@ -433,6 +435,32 @@ pub(super) fn format_runtime(minutes: i64) -> String {
     } else {
         format!("{minutes} min")
     }
+}
+
+/// Cuts a line that does not fit `width` pixels at font size `size` and adds an
+/// ellipsis. By the usual widths of letters, so a few pixels either way.
+pub(super) fn fit_line(value: &str, size: f32, width: f32) -> String {
+    let advance = |c: char| {
+        size * match c {
+            'i' | 'j' | 'l' | 'ł' | 'I' | '.' | ',' | ':' | '\'' | '!' | '|' => 0.27,
+            'f' | 'r' | 't' | ' ' | '-' | '(' | ')' => 0.36,
+            'm' | 'w' | 'M' | 'W' | '—' => 0.86,
+            c if c.is_uppercase() => 0.68,
+            _ => 0.6,
+        }
+    };
+    if value.chars().map(advance).sum::<f32>() <= width {
+        return value.to_owned();
+    }
+    let mut left = width - size;
+    let cut: String = value
+        .chars()
+        .take_while(|c| {
+            left -= advance(*c);
+            left >= 0.0
+        })
+        .collect();
+    format!("{}…", cut.trim_end_matches([' ', ',', '.', ';', ':', '-']))
 }
 
 /// Cuts long text at a word boundary and adds an ellipsis.

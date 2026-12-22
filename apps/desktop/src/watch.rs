@@ -32,6 +32,7 @@ use lisek_ui::{Icon, widget};
 
 use crate::app::api_error_text;
 use crate::i18n::{Lang, tr};
+use crate::names;
 use crate::stats::{
     self, History, HistorySnapshot, Rating, Stats, StatsGroup, StatsLevel, StatsRow,
 };
@@ -340,6 +341,8 @@ pub struct Watch {
     /// Watching together with others.
     room: Option<InRoom>,
     /// When this player was last moved to where the room is.
+    /// Subtitles picked on the title's page still have to be set in the player.
+    pick_pending: bool,
     corrected: Option<Instant>,
 }
 
@@ -491,6 +494,7 @@ impl Watch {
             stats_history: History::default(),
             source_video: None,
             room: None,
+            pick_pending: false,
             corrected: None,
         };
         watch.room = watch.request.room.clone().map(InRoom::new);
@@ -567,6 +571,7 @@ impl Watch {
             stats_history: History::default(),
             source_video: None,
             room: None,
+            pick_pending: false,
             corrected: None,
         };
         watch.resize(size);
@@ -1038,6 +1043,7 @@ impl Watch {
             }
             Message::SelectSubtitle(id) => {
                 self.menu = None;
+                self.pick_pending = false;
                 if let Some(player) = &mut self.player {
                     let _ = player.select_subtitle(id);
                 }
@@ -1556,7 +1562,7 @@ impl Watch {
                     parts.push(codec);
                 }
                 if let Some(language) = track.language.as_deref().filter(|l| !l.is_empty()) {
-                    parts.push(language_name(self.lang, language));
+                    parts.push(names::language(self.lang, language));
                 }
                 if !parts.is_empty() {
                     sound.push(row("stats.source", parts.join(" · "), None));
@@ -1675,7 +1681,7 @@ impl Watch {
     /// between the control padding).
     fn seekbar_width(&self) -> f32 {
         // Side padding, then the "−1:23:45" column and its gap.
-        (self.size.0 - 2.0 * gap::S8 - 80.0 - gap::S4).max(1.0)
+        (self.size.0 - 2.0 * self.side() - 80.0 - gap::S4).max(1.0)
     }
 
     /// Picks the thumbnail for the dragged or hovered moment.
@@ -1775,6 +1781,7 @@ impl Watch {
         {
             self.error = Some(error.to_string());
         }
+        self.pick_pending = self.request.subtitle.is_some();
         // The room says whether to play, and from where.
         if let Some(room) = self.room.as_mut().filter(|r| r.refused.is_none()) {
             room.held = true;
@@ -1827,6 +1834,36 @@ impl Watch {
             Message::TrickplayLoaded,
         );
         Task::batch([next, chapters, trickplay])
+    }
+
+    /// "Off" and a text track of an HLS stream, as picked on the title's page:
+    /// the player would choose by its own settings. The server handles the rest
+    /// (a separate file, or subtitles drawn into the picture).
+    fn apply_subtitle_pick(&mut self) {
+        if !self.pick_pending || self.status.tracks.is_empty() {
+            return;
+        }
+        self.pick_pending = false;
+        let Some(session) = &self.session else { return };
+        let choice = if self.request.subtitle.as_deref() == Some("") {
+            Some(None)
+        } else {
+            let tracks: Vec<i64> = self
+                .status
+                .tracks(TrackKind::Subtitle)
+                .filter(|t| !t.external)
+                .map(|t| t.id)
+                .collect();
+            session
+                .selected_subtitle_track()
+                .and_then(|t| t.hls_rendition)
+                .filter(|_| session.hls)
+                .and_then(|n| tracks.get(n as usize).copied())
+                .map(Some)
+        };
+        if let (Some(id), Some(player)) = (choice, &mut self.player) {
+            let _ = player.select_subtitle(id);
+        }
     }
 
     fn add_server_subtitle(&mut self, id: &str) {
@@ -1909,6 +1946,9 @@ impl Watch {
             // `ended` closes the server session; no stop report follows.
             self.finished = true;
             return report;
+        }
+        if matches!(event, PlayerEvent::Loaded | PlayerEvent::TracksChanged) {
+            self.apply_subtitle_pick();
         }
         match event {
             // While a new stream is being asked for, errors belong to the
@@ -2388,8 +2428,25 @@ impl Watch {
         )
     }
 
+    /// Space at both sides of the controls.
+    fn side(&self) -> f32 {
+        if self.size.0 < 720.0 {
+            gap::S4
+        } else {
+            gap::S8
+        }
+    }
+
+    /// A window too low for the wide fades above and below the picture.
+    fn low(&self) -> bool {
+        self.size.1 < 640.0
+    }
+
     fn controls(&self) -> Element<'_, Message> {
         use lisek_ui::theme::style;
+        // What a narrow window has no room for: keys do the same.
+        let (narrow, medium) = (self.size.0 < 720.0, self.size.0 < 900.0);
+        let hit = if narrow { 40.0 } else { 48.0 };
         // Web player: bare white icons in round hit areas, 28 px.
         let control = |glyph: Icon, size: f32, on: bool, message: Message| {
             button(
@@ -2398,7 +2455,7 @@ impl Watch {
                     size,
                     if on { color::GOLD } else { color::TEXT_STRONG },
                 ))
-                .center(Length::Fixed(48.0)),
+                .center(Length::Fixed(hit)),
             )
             .padding(0)
             .style(style::button_player)
@@ -2431,7 +2488,11 @@ impl Watch {
             .spacing(gap::S3)
             .align_y(Alignment::Start),
         )
-        .padding(Padding::from([gap::S6, gap::S8]).bottom(80.0))
+        .padding(Padding::from([gap::S6, self.side()]).bottom(if self.low() {
+            gap::S6
+        } else {
+            80.0
+        }))
         .width(Length::Fill)
         .style(style::container_player_top);
 
@@ -2477,34 +2538,42 @@ impl Watch {
         } else {
             Icon::Volume
         };
-        let mut bar = row![
-            control(play_icon, 32.0, false, Message::TogglePause),
-            control(Icon::Rewind, 28.0, false, Message::SeekBy(-10)),
-            control(Icon::Forward, 28.0, false, Message::SeekBy(10)),
-            control(volume_icon, 28.0, false, Message::ToggleMute),
-            slider(0.0..=100.0, self.status.volume as f32, Message::Volume)
-                .width(Length::Fixed(96.0))
-                .style(style::slider_gold),
+        let mut bar = row![control(play_icon, 32.0, false, Message::TogglePause)]
+            .spacing(gap::S1)
+            .align_y(Alignment::Center);
+        if !narrow {
+            bar = bar
+                .push(control(Icon::Rewind, 28.0, false, Message::SeekBy(-10)))
+                .push(control(Icon::Forward, 28.0, false, Message::SeekBy(10)));
+        }
+        bar = bar.push(control(volume_icon, 28.0, false, Message::ToggleMute));
+        if !narrow {
+            bar = bar.push(
+                slider(0.0..=100.0, self.status.volume as f32, Message::Volume)
+                    .width(Length::Fixed(96.0))
+                    .style(style::slider_gold),
+            );
+        }
+        let line = |value: String, tint: Color| {
             container(
-                text(format!(
-                    "{} / {}",
-                    format_time(position),
-                    format_time(duration)
-                ))
-                .size(font::BASE)
-                .color(color::TEXT_PRIMARY),
-            )
-            .padding(Padding::ZERO.left(gap::S2)),
-            container(
-                text(self.ends_at(duration.saturating_sub(position)))
+                text(value)
                     .size(font::BASE)
-                    .color(color::TEXT_BODY),
+                    .color(tint)
+                    .wrapping(text::Wrapping::None),
             )
-            .padding(Padding::ZERO.left(gap::S2)),
-            Space::new().width(Length::Fill),
-        ]
-        .spacing(gap::S1)
-        .align_y(Alignment::Center);
+            .padding(Padding::ZERO.left(gap::S2))
+        };
+        bar = bar.push(line(
+            format!("{} / {}", format_time(position), format_time(duration)),
+            color::TEXT_PRIMARY,
+        ));
+        if !medium {
+            bar = bar.push(line(
+                self.ends_at(duration.saturating_sub(position)),
+                color::TEXT_BODY,
+            ));
+        }
+        bar = bar.push(Space::new().width(Length::Fill));
         if self.next.is_some() {
             bar = bar.push(control(Icon::Next, 28.0, false, Message::PlayNext));
         }
@@ -2554,7 +2623,11 @@ impl Watch {
                 .push(seek_row)
                 .push(bar),
         )
-        .padding(Padding::from([gap::S6, gap::S8]).top(112.0))
+        .padding(Padding::from([gap::S6, self.side()]).top(if self.low() {
+            gap::S6
+        } else {
+            112.0
+        }))
         .width(Length::Fill)
         .style(style::container_player_bottom);
 
@@ -2596,14 +2669,19 @@ impl Watch {
         .align_y(Alignment::Center)
         .padding(Padding::from([gap::S2, 20.0]));
         // Room for the top bar, the bottom fade and the two control rows.
-        let max_height = (self.size.1 - 400.0).max(180.0);
+        let max_height = if self.low() {
+            (self.size.1 - 240.0).max(120.0)
+        } else {
+            self.size.1 - 400.0
+        };
         container(column![
             header,
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
                 .style(lisek_ui::theme::style::container_tab_line_dim),
             widget::vertical_scroll(container(body).padding(gap::S4)).height(Length::Shrink),
         ])
-        .width(Length::Fixed(600.0))
+        .width(Length::Fill)
+        .max_width(600.0)
         .max_height(max_height)
         .style(lisek_ui::theme::style::container_player_panel)
         .into()
@@ -2666,11 +2744,9 @@ impl Watch {
                 .iter()
                 .filter(|t| t.external && t.url.is_some() && !self.added_subtitles.contains(&t.id))
             {
-                let label = track
-                    .title
-                    .clone()
-                    .or_else(|| track.language.clone())
-                    .unwrap_or_else(|| track.id.clone());
+                let label =
+                    names::track(self.lang, track.language.as_deref(), track.title.as_deref())
+                        .unwrap_or_else(|| track.id.clone());
                 subs = subs.push(option_line(
                     format!("{label} ({})", self.t("player.external")),
                     false,
@@ -2839,7 +2915,7 @@ impl Watch {
             .width(Length::Fill)
             .height(Length::Fill)
             .align_bottom(Length::Fill)
-            .padding(Padding::from([0.0, gap::S8]).bottom(PREVIEW_BOTTOM))
+            .padding(Padding::from([0.0, self.side()]).bottom(PREVIEW_BOTTOM))
             .into(),
         )
     }
@@ -2979,19 +3055,8 @@ fn option_line_with<'a>(
 /// "Polski" / "Polski – Wymuszone" and the codec under it (web
 /// `TrackMenu`).
 fn track_name(lang: Lang, track: &lisek_player::Track) -> (String, Option<String>) {
-    let language = track
-        .language
-        .as_deref()
-        .filter(|l| !l.is_empty())
-        .map(|code| language_name(lang, code));
-    let mut name = match (track.title.as_deref().filter(|t| !t.is_empty()), language) {
-        (Some(title), Some(language)) if !title.eq_ignore_ascii_case(&language) => {
-            format!("{language} – {title}")
-        }
-        (_, Some(language)) => language,
-        (Some(title), None) => title.to_owned(),
-        (None, None) => format!("#{}", track.id),
-    };
+    let mut name = names::track(lang, track.language.as_deref(), track.title.as_deref())
+        .unwrap_or_else(|| format!("#{}", track.id));
     if track.forced {
         let forced = tr(lang, "player.forced");
         let mut chars = forced.chars();
@@ -3002,29 +3067,6 @@ fn track_name(lang: Lang, track: &lisek_player::Track) -> (String, Option<String
         name = format!("{name} – {forced}");
     }
     (name, track.codec.as_deref().map(str::to_uppercase))
-}
-
-/// The name of an ISO 639 language code in the interface language.
-fn language_name(lang: Lang, code: &str) -> String {
-    let polish = matches!(lang, Lang::Pl);
-    let (pl, en) = match code.to_ascii_lowercase().as_str() {
-        "pol" | "pl" => ("Polski", "Polish"),
-        "eng" | "en" => ("Angielski", "English"),
-        "ger" | "deu" | "de" => ("Niemiecki", "German"),
-        "fre" | "fra" | "fr" => ("Francuski", "French"),
-        "spa" | "es" => ("Hiszpański", "Spanish"),
-        "ita" | "it" => ("Włoski", "Italian"),
-        "por" | "pt" => ("Portugalski", "Portuguese"),
-        "dut" | "nld" | "nl" => ("Holenderski", "Dutch"),
-        "cze" | "ces" | "cs" => ("Czeski", "Czech"),
-        "ukr" | "uk" => ("Ukraiński", "Ukrainian"),
-        "rus" | "ru" => ("Rosyjski", "Russian"),
-        "jpn" | "ja" => ("Japoński", "Japanese"),
-        "kor" | "ko" => ("Koreański", "Korean"),
-        "chi" | "zho" | "zh" => ("Chiński", "Chinese"),
-        _ => return code.to_owned(),
-    };
-    if polish { pl } else { en }.to_owned()
 }
 
 /// `1:02:03` or `2:03`.

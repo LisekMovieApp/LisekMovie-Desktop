@@ -7,8 +7,8 @@ use lisek_core::{LibraryPage, LibrarySort};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
-use super::widgets::{centered, tip_owned};
-use super::{Browser, LibraryState, Load, Message, PAGE_MAX, POSTER_H, POSTER_W, SortChoice};
+use super::widgets::tip_owned;
+use super::{Browser, LibraryState, Load, Message, POSTER_H, POSTER_W, SortChoice};
 
 impl Browser {
     // -- library
@@ -22,7 +22,7 @@ impl Browser {
         if let Some(sub) = state.library.subtitle.as_deref() {
             title = title.push(widget::muted(sub));
         }
-        page = page.push(centered(self.padded(title), PAGE_MAX));
+        page = page.push(self.padded(title));
 
         // The rows only make sense on the unfiltered first page.
         let plain = state.query.page <= 1 && state.query.letter.is_none();

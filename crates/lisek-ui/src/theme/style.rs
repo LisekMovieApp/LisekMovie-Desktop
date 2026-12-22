@@ -355,7 +355,8 @@ pub fn container_navbar(solid: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         text_color: Some(color::TEXT_PRIMARY),
         background: Some(if solid {
-            Background::Color(Color::from_rgba8(0, 0, 0, 0.85))
+            // The web bar blurs the page under it; without a blur, text would show.
+            Background::Color(Color::from_rgba8(0, 0, 0, 0.97))
         } else {
             fade(
                 std::f32::consts::PI,
@@ -543,7 +544,7 @@ pub fn button_round(primary: bool, on: bool) -> impl Fn(&Theme, button::Status) 
 pub fn container_menu(_theme: &Theme) -> container::Style {
     container::Style {
         text_color: Some(color::TEXT_PRIMARY),
-        background: Some(Background::Color(Color::from_rgba8(0x0a, 0x0a, 0x0a, 0.97))),
+        background: Some(Background::Color(Color::from_rgb8(0x0a, 0x0a, 0x0a))),
         border: border(Color::from_rgba8(0xff, 0xff, 0xff, 0.10), 1.0, radius::XL2),
         ..container::Style::default()
     }

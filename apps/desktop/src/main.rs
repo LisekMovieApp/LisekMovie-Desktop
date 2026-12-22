@@ -16,6 +16,7 @@ mod live;
 mod log_buffer;
 mod media;
 mod music;
+mod names;
 mod reader;
 mod services;
 mod settings;

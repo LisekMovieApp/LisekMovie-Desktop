@@ -14,12 +14,12 @@ use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
 use super::widgets::{
-    audio_label, chip, clip_text, episode_request, file_size, fit_box, format_runtime, info_chip,
-    initials, play_off, progress_bar, round_action, subtitle_label, tip,
+    audio_label, chip, clip_text, episode_request, file_size, fit_box, fit_line, format_runtime,
+    info_chip, initials, play_off, progress_bar, round_action, subtitle_label, tip,
 };
 use super::{
     BAND_H, Browser, Choice, DETAIL_OVERLAP, DETAIL_POSTER_H, DETAIL_POSTER_W, ItemState, Load,
-    Message, NAV_H, PERSON_H, PERSON_W,
+    Message, NAV_H, PERSON_H, PERSON_W, SUBTITLES_AUTO,
 };
 
 impl Browser {
@@ -70,8 +70,10 @@ impl Browser {
         let wide = self.width >= 1024.0;
         let (poster_w, poster_h, overlap) = if wide {
             (DETAIL_POSTER_W, DETAIL_POSTER_H, DETAIL_OVERLAP)
-        } else {
+        } else if self.width >= 720.0 {
             (192.0, 288.0, 112.0)
+        } else {
+            (112.0, 168.0, 80.0)
         };
 
         // The band: backdrop at 40 %, fades, the logo right of centre.
@@ -279,9 +281,18 @@ impl Browser {
                     Message::ToggleFavorite,
                 ));
         }
-        let top = row![container(heading).width(Length::Fill), actions]
-            .spacing(gap::S4)
-            .align_y(Alignment::Center);
+        let top: Element<'a, Message> = if self.width >= 720.0 {
+            row![container(heading).width(Length::Fill), actions]
+                .spacing(gap::S4)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            // No room beside the title: the buttons under it, in as many lines
+            // as they need.
+            column![heading, actions.wrap().vertical_spacing(gap::S1)]
+                .spacing(gap::S3)
+                .into()
+        };
 
         let mut right = column![
             top,
@@ -427,7 +438,7 @@ impl Browser {
                 .color(color::TEXT_BODY)
                 .width(Length::Fixed(104.0))
         };
-        let mut lines = column![].spacing(10.0);
+        let mut lines = column![].spacing(10.0).max_width(524.0);
         if let Some(video) = details.video.as_ref().filter(|v| !v.label.is_empty()) {
             lines = lines.push(
                 row![
@@ -445,7 +456,7 @@ impl Browser {
                 .iter()
                 .map(|a| Choice {
                     id: a.index.to_string(),
-                    label: audio_label(a),
+                    label: audio_label(self.lang, a),
                 })
                 .collect();
             let current = state
@@ -465,28 +476,29 @@ impl Browser {
                     pick_list(options, current, Message::PickAudio)
                         .text_size(font::SM)
                         .padding(Padding::from([gap::S2, gap::S3]))
-                        .width(Length::Fixed(420.0))
+                        .width(Length::Fill)
                         .style(style::pick_list),
                 ]
                 .align_y(Alignment::Center),
             );
         }
-        let mut options = vec![Choice {
-            id: String::new(),
-            label: self.t("details.subtitles_off").to_owned(),
-        }];
+        let mut options = vec![
+            Choice {
+                id: SUBTITLES_AUTO.to_owned(),
+                label: self.t("details.subtitles_auto").to_owned(),
+            },
+            Choice {
+                id: String::new(),
+                label: self.t("details.subtitles_off").to_owned(),
+            },
+        ];
         options.extend(details.subtitle_tracks.iter().map(|s| Choice {
             id: s.id.clone(),
-            label: subtitle_label(s),
+            label: subtitle_label(self.lang, s),
         }));
         let current = match &state.subtitle_pick {
             Some(id) => options.iter().find(|c| &c.id == id).cloned(),
-            None => details
-                .subtitle_tracks
-                .iter()
-                .find(|s| s.is_default || s.forced)
-                .and_then(|s| options.iter().find(|c| c.id == s.id).cloned())
-                .or_else(|| options.first().cloned()),
+            None => options.first().cloned(),
         };
         lines = lines.push(
             row![
@@ -494,7 +506,7 @@ impl Browser {
                 pick_list(options, current, Message::PickSubtitle)
                     .text_size(font::SM)
                     .padding(Padding::from([gap::S2, gap::S3]))
-                    .width(Length::Fixed(420.0))
+                    .width(Length::Fill)
                     .style(style::pick_list),
             ]
             .align_y(Alignment::Center),
@@ -549,9 +561,7 @@ impl Browser {
                 .audio_tracks
                 .iter()
                 .map(|a| {
-                    a.title
-                        .clone()
-                        .or(a.language.clone())
+                    crate::names::track(self.lang, a.language.as_deref(), a.title.as_deref())
                         .unwrap_or_else(|| format!("#{}", a.index))
                 })
                 .collect::<Vec<_>>()
@@ -563,9 +573,7 @@ impl Browser {
                 .subtitle_tracks
                 .iter()
                 .map(|s| {
-                    s.title
-                        .clone()
-                        .or(s.language.clone())
+                    crate::names::track(self.lang, s.language.as_deref(), s.title.as_deref())
                         .unwrap_or_else(|| s.id.clone())
                 })
                 .collect::<Vec<_>>()
@@ -797,7 +805,7 @@ impl Browser {
                 .character
                 .clone()
                 .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| credit.role.clone());
+                .unwrap_or_else(|| crate::names::role(self.lang, &credit.role));
             let photo: Element<'a, Message> =
                 match credit.image_url.as_deref().filter(|u| !u.is_empty()) {
                     Some(url) if !self.images.failed(url) => {
@@ -816,11 +824,11 @@ impl Browser {
                 };
             let card = column![
                 photo,
-                text(credit.name.as_str())
+                text(fit_line(&credit.name, font::SM, PERSON_W))
                     .size(font::SM)
                     .color(color::TEXT_PRIMARY)
                     .wrapping(text::Wrapping::None),
-                text(role)
+                text(fit_line(&role, font::XS, PERSON_W))
                     .size(font::XS)
                     .color(color::TEXT_MUTED)
                     .wrapping(text::Wrapping::None),
@@ -855,7 +863,9 @@ impl Browser {
             button(
                 column![
                     self.picture(&chapter.image_url, 200.0, 112.0, ContentFit::Cover),
-                    text(name).size(font::SM).wrapping(text::Wrapping::None),
+                    text(fit_line(&name, font::SM, 200.0))
+                        .size(font::SM)
+                        .wrapping(text::Wrapping::None),
                     text(time).size(font::XS).color(color::TEXT_MUTED),
                 ]
                 .spacing(gap::S1)

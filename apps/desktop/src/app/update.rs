@@ -513,8 +513,7 @@ impl App {
                 if !self.minimized
                     && let Some(browser) = self.browser_mut()
                 {
-                    browser.width = size.width;
-                    browser.height = size.height;
+                    browser.resize(size.width, size.height);
                 }
             }
             Message::ScaleFactor(scale) => {
