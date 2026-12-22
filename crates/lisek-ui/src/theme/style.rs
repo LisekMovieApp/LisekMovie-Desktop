@@ -464,6 +464,16 @@ pub fn container_badge_outline(_theme: &Theme) -> container::Style {
     }
 }
 
+/// Dark badge with text and ring in one colour (file marks on cards).
+pub fn container_badge_tinted(tint: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        text_color: Some(tint),
+        background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.75))),
+        border: border(tint.scale_alpha(0.5), 1.0, radius::SM),
+        ..container::Style::default()
+    }
+}
+
 /// Metadata chip on the detail page (`rounded border border-white/15
 /// bg-black/40 text-xs`).
 pub fn container_chip(_theme: &Theme) -> container::Style {

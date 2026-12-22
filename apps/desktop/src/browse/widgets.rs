@@ -305,6 +305,39 @@ pub(super) fn round_action<'a>(
     .into()
 }
 
+/// A play button that is off, with the reason as a tooltip.
+pub(super) fn play_off<'a>(reason: &str, px: f32) -> Element<'a, Message> {
+    tooltip(
+        button(
+            container(widget::icon(Icon::Play, 24.0, color::TEXT_DISABLED))
+                .center(Length::Fixed(px)),
+        )
+        .padding(0)
+        .style(style::button_round(false, false)),
+        tip_owned(reason.to_owned()),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+/// "4.3 GB" for a file size (decimal units, as the web shows).
+pub(super) fn file_size(bytes: i64) -> String {
+    let mut value = bytes.max(0) as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB", "TB"] {
+        if value < 1000.0 {
+            break;
+        }
+        value /= 1000.0;
+        unit = next;
+    }
+    if unit == "B" || value >= 100.0 {
+        format!("{value:.0} {unit}")
+    } else {
+        format!("{value:.1} {unit}")
+    }
+}
+
 /// An info chip of the detail page (year, length, rating).
 pub(super) fn info_chip<'a>(label: String) -> Element<'a, Message> {
     container(text(label).size(font::SM))

@@ -28,9 +28,9 @@ use std::time::Duration;
 use iced::Task;
 
 use lisek_core::{
-    ApiClient, ApiError, Collection, Credit, FlagsUpdate, HomeFeed, ItemDetails, ItemFlags,
-    Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, LibrarySort, Me, MediaItem,
-    Person, SearchResults, SeasonCard, SeasonPage, WatchState,
+    ApiClient, ApiError, Collection, Credit, FileMarks, FileStatus, FlagsUpdate, HomeFeed,
+    ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
+    LibrarySort, Me, MediaItem, Person, SearchResults, SeasonCard, SeasonPage, WatchState,
 };
 
 use crate::i18n::{Lang, tr};
@@ -155,6 +155,9 @@ struct ItemState {
     season: Option<(i32, Load<SeasonPage>)>,
     /// Watched/favourite; `None` until loaded (buttons hidden).
     flags: Option<ItemFlags>,
+    /// Whether the file is missing or was replaced; `None`: not known, which
+    /// never stops playing.
+    file: Option<FileStatus>,
     /// Audio track picked before playing (ffprobe index); `None`: default.
     audio_pick: Option<i32>,
     /// Subtitle picked before playing (track id, empty for none); `None`:
@@ -294,6 +297,9 @@ pub enum Message {
     // Detail page track pickers.
     PickAudio(Choice),
     PickSubtitle(Choice),
+    /// The file marks of the library ("Niedostępne", "Zreuploadowano");
+    /// `None` when they could not be loaded.
+    MarksLoaded(Option<FileMarks>),
 }
 
 /// Everything a detail page loads besides the item itself. Each part is
@@ -305,6 +311,7 @@ pub struct ItemExtras {
     collection: Option<Collection>,
     seasons: Vec<SeasonCard>,
     flags: Option<ItemFlags>,
+    file: Option<FileStatus>,
 }
 
 /// Browsing state of one signed-in server.
@@ -339,6 +346,9 @@ pub struct Browser {
     /// A page failed for a reason that may pass (network, restarting
     /// server): it is loaded again on its own after [`AUTO_RETRY`].
     auto_retry: bool,
+    /// File marks of the cards, and when they were asked for.
+    marks: FileMarks,
+    marks_asked: std::time::Instant,
 }
 
 /// Scroll position of a row of cards (see `widgets::carousel`).
@@ -351,6 +361,9 @@ pub(super) struct RowScroll {
 
 /// Wait before loading a failed page again by itself.
 const AUTO_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long the file marks are used before they are asked for again.
+const MARKS_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 impl Browser {
     /// Fetches images for something outside the pages (the music bar).
@@ -409,6 +422,8 @@ impl Browser {
             compact: false,
             downloaded: HashMap::new(),
             rows: HashMap::new(),
+            marks: FileMarks::default(),
+            marks_asked: std::time::Instant::now(),
         };
         let libraries = {
             let client = browser.client.clone();
@@ -416,7 +431,7 @@ impl Browser {
                 Message::LibrariesLoaded(Box::new(r))
             })
         };
-        let task = Task::batch([libraries, browser.load_home()]);
+        let task = Task::batch([libraries, browser.load_home(), browser.load_marks()]);
         (browser, task)
     }
 
@@ -468,6 +483,28 @@ impl Browser {
             },
             |r| Message::HomeLoaded(Box::new(r)),
         )
+    }
+
+    fn load_marks(&self) -> Task<Message> {
+        let client = self.client.clone();
+        Task::perform(async move { client.file_flags().await }, |result| {
+            Message::MarksLoaded(match result {
+                Ok(flags) => Some(flags.map(FileMarks::from).unwrap_or_default()),
+                Err(error) => {
+                    tracing::debug!(?error, "file marks not loaded");
+                    None
+                }
+            })
+        })
+    }
+
+    /// Loads the file marks again once they are [`MARKS_AGE`] old.
+    fn refresh_marks(&mut self) -> Task<Message> {
+        if self.marks_asked.elapsed() < MARKS_AGE {
+            return Task::none();
+        }
+        self.marks_asked = std::time::Instant::now();
+        self.load_marks()
     }
 
     fn load_library_page(&self, id: &str, query: LibraryQuery) -> Task<Message> {
@@ -539,10 +576,11 @@ impl Browser {
                 {
                     let id = id.clone();
                     async move {
-                        let (details, people, flags) = iced::futures::join!(
+                        let (details, people, flags, file) = iced::futures::join!(
                             client.item_details(&id),
                             client.item_people(&id),
                             client.item_state(&id),
+                            client.file_status(&id),
                         );
                         if let Err(error) = &flags {
                             tracing::debug!(?error, "item flags not loaded");
@@ -553,6 +591,7 @@ impl Browser {
                             collection: None,
                             seasons: Vec::new(),
                             flags: flags.ok(),
+                            file: file.ok().flatten(),
                         }
                     }
                 },
@@ -631,7 +670,7 @@ impl Browser {
         self.notice = None;
         self.menu_open = false;
         self.scrolled = false;
-        to_top()
+        Task::batch([to_top(), self.refresh_marks()])
     }
 
     fn open_item(&mut self, id: String) -> Task<Message> {
@@ -645,6 +684,7 @@ impl Browser {
             seasons: Vec::new(),
             season: None,
             flags: None,
+            file: None,
             audio_pick: None,
             subtitle_pick: None,
         }));

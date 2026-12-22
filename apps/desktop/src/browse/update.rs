@@ -74,7 +74,7 @@ impl Browser {
                 }
                 self.history.clear();
                 self.page = Page::Home(Load::Loading);
-                Task::batch([to_top(), self.load_home()])
+                Task::batch([to_top(), self.load_home(), self.refresh_marks()])
             }
             Message::Back if matches!(&self.page, Page::Books(p) if p.has_detail() && !p.leaves_on_back()) => {
                 Task::done(Message::Books(crate::books::Message::CloseDetail))
@@ -444,6 +444,9 @@ impl Browser {
                     }
                     Err(e) => {
                         state.item = Load::Failed(error_text(self.lang, &e));
+                        if e.status() == Some(404) {
+                            self.forget(&id);
+                        }
                         self.failed(e)
                     }
                 }
@@ -471,6 +474,9 @@ impl Browser {
                 }
                 if extras.flags.is_some() {
                     state.flags = extras.flags;
+                }
+                if extras.file.is_some() {
+                    state.file = extras.file;
                 }
                 let mut task = Task::none();
                 if let Some(collection) = extras.collection {
@@ -556,6 +562,12 @@ impl Browser {
                         self.failed(e)
                     }
                 }
+            }
+            Message::MarksLoaded(marks) => {
+                if let Some(marks) = marks {
+                    self.marks = marks;
+                }
+                Task::none()
             }
             Message::Image(loaded) => {
                 self.images.finish(loaded);
@@ -668,6 +680,52 @@ impl Browser {
             ));
         }
         Task::batch(tasks)
+    }
+
+    /// Takes an item the server no longer has out of the pages kept for
+    /// "back" (an item removed and scanned again gets a new id).
+    fn forget(&mut self, id: &str) {
+        for page in &mut self.history {
+            match page {
+                Page::Home(Load::Ready(data)) => {
+                    data.continue_watching.retain(|e| e.id != id);
+                    let feed = &mut data.feed;
+                    if feed.hero.as_ref().is_some_and(|i| i.id == id) {
+                        feed.hero = None;
+                    }
+                    for row in [
+                        &mut feed.top10,
+                        &mut feed.recently_added,
+                        &mut feed.recommended,
+                        &mut feed.popular,
+                    ] {
+                        row.retain(|i| i.id != id);
+                    }
+                }
+                Page::Library(state) => {
+                    if let Load::Ready(page) = &mut state.page {
+                        page.items.retain(|i| i.id != id);
+                    }
+                    if let Load::Ready(rows) = &mut state.rows {
+                        for row in [&mut rows.recent, &mut rows.recommended, &mut rows.popular] {
+                            row.retain(|i| i.id != id);
+                        }
+                    }
+                }
+                Page::Collection(_, Load::Ready(collection)) => {
+                    collection.items.retain(|i| i.id != id);
+                }
+                Page::MyList(Load::Ready(list)) => list.retain(|e| e.id != id),
+                Page::Search(state) => {
+                    if let Some(Load::Ready(results)) = &mut state.results {
+                        results.movies.retain(|i| i.id != id);
+                        results.series.retain(|i| i.id != id);
+                        results.episodes.retain(|i| i.id != id);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Reports an error: an expired session goes back to the app.

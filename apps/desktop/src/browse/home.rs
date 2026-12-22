@@ -5,7 +5,7 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 
-use lisek_core::{HomeFeed, MediaItem, WatchState};
+use lisek_core::{FileMark, HomeFeed, MediaItem, WatchState};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
@@ -190,24 +190,29 @@ impl Browser {
                 ..Default::default()
             })
         };
-        info = info.push(
-            row![
+        let mut actions = Row::new().spacing(gap::S3);
+        // A film without its file: only its page, which says why.
+        if self.marks.of(&item.id) != Some(FileMark::Missing) {
+            actions = actions.push(
                 hero_button(
                     Icon::Play,
                     self.t("home.play"),
                     style::button_primary,
-                    color::TEXT_ON_GOLD
+                    color::TEXT_ON_GOLD,
                 )
                 .on_press(play_message),
+            );
+        }
+        info = info.push(
+            actions.push(
                 hero_button(
                     Icon::Info,
                     self.t("home.more_info"),
                     style::button_glass,
-                    color::TEXT_STRONG
+                    color::TEXT_STRONG,
                 )
                 .on_press(self.open_message(item)),
-            ]
-            .spacing(gap::S3),
+            ),
         );
         let lift = (height * 0.30).round();
         let mut layers = Stack::new()
@@ -350,6 +355,9 @@ impl Browser {
         if let Some(badge) = item.badge.as_deref().and_then(|b| self.badge_text(b)) {
             poster = poster.push(card_badge(badge));
         }
+        if let Some(mark) = self.marks.of(&item.id) {
+            poster = poster.push(self.file_badge(mark, TOP_W));
+        }
         let poster = button(poster)
             .padding(3)
             .style(style::button_card)
@@ -386,17 +394,23 @@ impl Browser {
             );
         }
         let caption = (!sub.is_empty()).then(|| sub.join(" · "));
-        self.wide_tile(
-            &wide_key(&continue_image(entry)),
-            &entry.title,
-            caption,
-            None,
-            Some(entry.progress().unwrap_or(0.0)),
+        let mark = self.marks.of(&entry.id);
+        let message = if mark == Some(FileMark::Missing) {
+            Message::OpenItem(entry.id.clone())
+        } else {
             Message::Play(crate::watch::PlayRequest {
                 item_id: entry.id.clone(),
                 title: entry.title.clone(),
                 ..Default::default()
-            }),
+            })
+        };
+        self.wide_tile(
+            &wide_key(&continue_image(entry)),
+            &entry.title,
+            caption,
+            (None, mark),
+            Some(entry.progress().unwrap_or(0.0)),
+            message,
         )
     }
 }

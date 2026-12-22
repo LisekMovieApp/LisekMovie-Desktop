@@ -14,6 +14,7 @@ pub mod client;
 pub mod client_info;
 pub mod download;
 pub mod error;
+pub mod files;
 pub mod models;
 pub mod music;
 pub mod playback;
@@ -42,6 +43,10 @@ pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use download::{DownloadEnd, DownloadTicket};
 pub use error::{ApiError, ConnectionProblem, ErrorKind};
+pub use files::{
+    FileDifference, FileFacts, FileFlags, FileMark, FileMarks, FileStatus, ReuploadChange,
+    ReuploadedItem,
+};
 pub use models::{
     AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, HelloVerdict, LoginResponse,
     Me, SessionToken, Status, SystemInfo, User,

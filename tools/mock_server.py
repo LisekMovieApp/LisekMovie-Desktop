@@ -189,6 +189,14 @@ def flags(item_id):
     return FLAGS.setdefault(item_id, {"watched": False, "favorite": False})
 
 
+REUPLOADED_AT = "2026-12-21T09:00:00Z"
+
+
+def marked(name):
+    """The item ids listed in an environment variable."""
+    return [i for i in os.environ.get(name, "").split(",") if i]
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "lisek-mock/1"
     video = None
@@ -228,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             return self.send_json({"setup_required": False, "database_connected": True})
         if path == "/api/client/hello":
-            features = ["password_login"]
+            features = ["password_login", "file_status"]
             if os.environ.get("MOCK_NO_REPORTS") != "1":
                 features.append("bug_reports")
             return self.send_json({"product": "lisek-server", "server_id": "mock-server", "server_name": "Mock",
@@ -276,6 +284,11 @@ class Handler(BaseHTTPRequestHandler):
             # MOCK_ROW_ITEMS=N fills "recently added" with N cards (rows wider than the window).
             recent = [FILM, SERIES] * max(1, int(os.environ.get("MOCK_ROW_ITEMS", "2")) // 2)
             return self.send_json({"hero": FILM, "top10": [FILM, SERIES], "recently_added": recent, "recommended": [], "popular": []})
+        if path == "/api/media/file-flags":
+            # MOCK_MISSING=id,id marks items as missing, MOCK_REUPLOADED=id,id as replaced.
+            return self.send_json({"missing": marked("MOCK_MISSING"),
+                                   "reuploaded": [{"id": k, "series_item_id": None, "reuploaded_at": REUPLOADED_AT, "missing": False}
+                                                  for k in marked("MOCK_REUPLOADED")]})
         if path == "/api/me/list":
             ids = [k for k, v in RESUME.items() if v > 0] + [k for k, f in FLAGS.items() if f["favorite"] and RESUME.get(k, 0) <= 0]
             return self.send_json([
@@ -314,6 +327,12 @@ class Handler(BaseHTTPRequestHandler):
                                        "chapters": CHAPTERS if item is FILM else [], "chapters_generated": False})
             if sub == "/people":
                 return self.send_json({"items": [{"person_id": "p-1", "name": "Anna Testowa", "role": "actor", "character": "Lisica"}]})
+            if sub == "/file-status":
+                new = item["id"] in marked("MOCK_REUPLOADED")
+                facts = lambda height, size, codec: {"height": height, "size": size, "video_codec": codec, "duration": 60.0}
+                return self.send_json({"state": "missing" if item["id"] in marked("MOCK_MISSING") else None,
+                                       "reuploaded_at": REUPLOADED_AT if new else None,
+                                       "reupload_change": {"before": facts(720, 734000000, "h264"), "after": facts(1080, 4310000000, "hevc")} if new else None})
             if sub == "/state":
                 return self.send_json(flags(item["id"]))
             if sub in ("/poster", "/backdrop", "/thumb"):

@@ -17,7 +17,9 @@ use iced::{
     Alignment, Background, Color, ContentFit, Element, Length, Padding, Subscription, Task,
 };
 use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, ProgressAck};
-use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse, StreamProxy};
+use lisek_core::{
+    ApiClient, ApiError, ErrorKind, ProgressEvent, StartRequest, StartResponse, StreamProxy,
+};
 use lisek_core::{TrickplayManifest, TrickplayTile};
 use lisek_player::mpv::{CacheSize, MpvOptions, MpvPlayer};
 use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
@@ -89,7 +91,8 @@ pub enum Message {
     /// Chapters and the picture summary of the file (statistics).
     DetailsLoaded(Vec<lisek_core::Chapter>, Option<String>),
     SeekChapter(f64),
-    Reported(Box<Result<ProgressAck, ApiError>>),
+    /// The answer to a progress report of the session with this id.
+    Reported(String, Box<Result<ProgressAck, ApiError>>),
     Player(PlayerEvent),
     /// A video frame is in GPU memory and can be shown without a gap.
     FrameReady(Result<image::Allocation, image::Error>),
@@ -712,9 +715,10 @@ impl Watch {
         let Some((client, progress)) = self.progress(event) else {
             return Task::none();
         };
+        let session = progress.session_id.clone();
         Task::perform(
             async move { client.report_progress(&progress).await },
-            |r| Message::Reported(Box::new(r)),
+            move |r| Message::Reported(session, Box::new(r)),
         )
     }
 
@@ -749,12 +753,26 @@ impl Watch {
                 }
                 Task::none()
             }
-            Message::Reported(result) => match *result {
+            Message::Reported(session, result) => match *result {
                 Ok(ack) => {
                     self.heartbeat = ack.heartbeat();
                     Task::none()
                 }
                 Err(error) if error.status() == Some(401) => Task::done(Message::SessionLost),
+                // The server ended this session (it restarted, or the item was
+                // removed). Ask for a new one; if the item is gone, that
+                // answer leaves the player.
+                Err(error)
+                    if error.status() == Some(404)
+                        && !self.finished
+                        && self.reconnect.is_none()
+                        && self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.session_id == session) =>
+                {
+                    self.begin_reconnect()
+                }
                 Err(error) => {
                     tracing::debug!(?error, "progress report failed");
                     Task::none()
@@ -1542,6 +1560,10 @@ impl Watch {
             Err(error) if error.is_temporary() && self.reconnect.is_some() => {
                 self.schedule_reconnect(&error);
                 return Task::none();
+            }
+            // The item was removed while it was playing.
+            Err(error) if error.kind() == ErrorKind::NotFound && self.reconnect.is_some() => {
+                return Task::done(Message::Close);
             }
             Err(error) => {
                 self.reconnect = None;

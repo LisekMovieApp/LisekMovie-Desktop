@@ -1026,3 +1026,46 @@ async fn login_asks_for_a_refresh_token_and_uses_it() {
     );
     c.libraries().await.unwrap();
 }
+
+#[tokio::test]
+async fn file_status_needs_the_feature_flag() {
+    use lisek_core::{FileMark, FileMarks};
+    let id = "b3f7a1c2-0000-4000-8000-000000000001";
+    let old = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&old)
+        .await;
+    assert_eq!(client(&old).file_flags().await.unwrap(), None);
+    assert_eq!(client(&old).file_status(id).await.unwrap(), None);
+
+    let new = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "product": "lisek-server",
+            "features": ["file_status"]
+        })))
+        .mount(&new)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/file-flags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "reuploaded": [], "missing": [id]
+        })))
+        .mount(&new)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/media/{id}/file-status")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state": "missing", "missing_since": "2026-12-21T09:00:00Z",
+            "reuploaded_at": null, "reupload_change": null
+        })))
+        .mount(&new)
+        .await;
+    let api = client(&new).with_token(SessionToken::new("t"));
+    let flags = api.file_flags().await.unwrap().expect("flags");
+    assert_eq!(FileMarks::from(flags).of(id), Some(FileMark::Missing));
+    assert!(api.file_status(id).await.unwrap().unwrap().is_missing());
+}

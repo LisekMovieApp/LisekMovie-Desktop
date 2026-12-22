@@ -22,6 +22,7 @@ use crate::browse::{
 };
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
+use crate::files::{FileFlags, FileStatus};
 use crate::models::{
     AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, LoginResponse, Me,
     SessionToken, Status, SystemInfo,
@@ -490,6 +491,27 @@ impl ApiClient {
             .await
     }
 
+    /// `GET /api/media/{id}/file-status`: whether the file is missing or was
+    /// replaced lately. `None` on servers without [`crate::files::FEATURE`].
+    pub async fn file_status(&self, id: &str) -> Result<Option<FileStatus>, ApiError> {
+        if !self.has_feature(crate::files::FEATURE).await {
+            return Ok(None);
+        }
+        self.get_json(&format!("api/media/{}/file-status", segment(id)))
+            .await
+            .map(Some)
+    }
+
+    /// `GET /api/media/file-flags`: the file marks of every card. Ask at most
+    /// every five minutes. `None` on servers without
+    /// [`crate::files::FEATURE`].
+    pub async fn file_flags(&self) -> Result<Option<FileFlags>, ApiError> {
+        if !self.has_feature(crate::files::FEATURE).await {
+            return Ok(None);
+        }
+        self.get_json("api/media/file-flags").await.map(Some)
+    }
+
     /// `GET /api/media/{id}/season-cards`: the seasons of a series.
     pub async fn season_cards(&self, series_id: &str) -> Result<Vec<SeasonCard>, ApiError> {
         let response: SeasonCardsResponse = self
@@ -576,6 +598,11 @@ impl ApiClient {
         }
         self.learn_hello().await;
         self.features.get().cloned().unwrap_or_default()
+    }
+
+    /// Whether the server has this feature flag.
+    pub async fn has_feature(&self, name: &str) -> bool {
+        self.features().await.iter().any(|f| f == name)
     }
 
     /// Asks `/api/client/hello` and keeps the parts used later. A failed

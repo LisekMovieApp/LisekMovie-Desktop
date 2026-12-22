@@ -13,6 +13,14 @@ fn runtime_and_clipping() {
 }
 
 #[test]
+fn file_sizes_match_web() {
+    use super::widgets::file_size;
+    assert_eq!(file_size(0), "0 B");
+    assert_eq!(file_size(4_310_000_000), "4.3 GB");
+    assert_eq!(file_size(734_000_000), "734 MB");
+}
+
+#[test]
 fn remaining_minutes_match_web() {
     use super::widgets::minutes_left;
     assert_eq!(minutes_left(150.0, 1.0), 2);
