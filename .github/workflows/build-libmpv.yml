@@ -50,8 +50,15 @@ jobs:
       - name: Tools (macOS)
         if: startsWith(matrix.platform, 'macos')
         run: |
-          brew install meson ninja nasm jq pkg-config
-          python3 -m pip install --break-system-packages jinja2
+          # meson and ninja from pip: Homebrew has no ready packages for Intel
+          # Macs any more, so it compiled cmake and Python for an hour and then
+          # clashed with the Python that is already on the runner.
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python3" -m pip install "meson>=1.4" ninja jinja2
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          for tool in nasm jq pkg-config; do
+            command -v "$tool" || brew install "$tool"
+          done
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Build
         run: scripts/build-libmpv-unix.sh "$RUNNER_TEMP/libmpv-work" "out/libmpv-${{ matrix.platform }}"
