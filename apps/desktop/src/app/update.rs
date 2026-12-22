@@ -373,6 +373,7 @@ impl App {
                     form.error = None;
                 }
             }
+            Message::LockTick => self.end_lock(),
             Message::SubmitLogin => return self.submit_login(),
             Message::LoggedIn(result) => return self.on_logged_in(*result),
             Message::StartCodeLogin => return self.start_code_login(),

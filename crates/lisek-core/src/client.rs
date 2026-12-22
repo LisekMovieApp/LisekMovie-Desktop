@@ -147,6 +147,13 @@ impl ApiClient {
         self.session = Some(Arc::new(Session::new(tokens, None)));
     }
 
+    fn keep_login(&mut self, login: &LoginResponse) {
+        self.keep(Tokens::from(login));
+        if let Some(session) = &self.session {
+            session.expires_in(login.expires_in);
+        }
+    }
+
     /// The server's base address.
     pub fn address(&self) -> &ServerAddress {
         &self.address
@@ -251,7 +258,7 @@ impl ApiClient {
             .await;
         match result {
             Ok(login) => {
-                self.keep(Tokens::from(&login));
+                self.keep_login(&login);
                 Ok(DevicePoll::Approved(Box::new(login)))
             }
             Err(ApiError::Http {
@@ -307,7 +314,7 @@ impl ApiClient {
         let response: LoginResponse = self
             .send(self.request(Method::POST, "api/auth/login").json(&body))
             .await?;
-        self.keep(Tokens::from(&response));
+        self.keep_login(&response);
         Ok(response)
     }
 
@@ -371,7 +378,7 @@ impl ApiClient {
             new_password,
         });
         let response: LoginResponse = self.send(request).await?;
-        self.keep(Tokens::from(&response));
+        self.keep_login(&response);
         Ok(response)
     }
 
@@ -487,7 +494,8 @@ impl ApiClient {
     pub async fn season_cards(&self, series_id: &str) -> Result<Vec<SeasonCard>, ApiError> {
         let response: SeasonCardsResponse = self
             .get_json(&format!("api/media/{}/season-cards", segment(series_id)))
-            .await?;
+            .await
+            .or_else(gone)?;
         Ok(response.items)
     }
 
@@ -498,6 +506,7 @@ impl ApiClient {
             segment(series_id)
         ))
         .await
+        .or_else(gone)
     }
 
     /// `GET /api/media/{id}/state`: the viewer's watched/favourite flags.
@@ -1089,6 +1098,17 @@ impl ApiClient {
         http: &reqwest::Client,
         request: reqwest::Request,
     ) -> Result<reqwest::Response, ApiError> {
+        let mut request = request;
+        let sent = request.headers().get(AUTHORIZATION).cloned();
+        if let Some(sent) = &sent
+            && self.session.as_ref().is_some_and(|s| s.ends_soon())
+            && self.renewable(sent)
+            // Not renewed: the token may still do, and a refusal is handled below.
+            && self.renew_session(sent.clone()).await.is_ok()
+        {
+            let header = self.session_header()?;
+            request.headers_mut().insert(AUTHORIZATION, header);
+        }
         let sent = request.headers().get(AUTHORIZATION).cloned();
         let again = request.try_clone();
         let response = http
@@ -1155,6 +1175,7 @@ impl ApiClient {
         match self.read_json::<LoginResponse>(response).await {
             Ok(login) => {
                 session.renewed(Tokens::from(&login)).await;
+                session.expires_in(login.expires_in);
                 Ok(())
             }
             Err(e) => {
@@ -1280,6 +1301,16 @@ fn form(pairs: &[(&str, &str)]) -> String {
         serializer.append_pair(key, value);
     }
     serializer.finish()
+}
+
+/// Servers differ in how they answer for a series or season that has nothing
+/// to show: an empty list, or `404`. Both are an empty answer.
+fn gone<T: Default>(error: ApiError) -> Result<T, ApiError> {
+    if error.status() == Some(404) {
+        Ok(T::default())
+    } else {
+        Err(error)
+    }
 }
 
 /// Percent-encodes one path segment (ids come from the server, but are not

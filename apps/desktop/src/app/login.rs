@@ -9,7 +9,7 @@ use lisek_core::{ApiError, DeviceCodeStart, DevicePoll, ErrorKind, LoginResponse
 use lisek_ui::theme::tokens::space as gap;
 use lisek_ui::widget;
 
-use super::helpers::{api_error_text, error_box, sleep};
+use super::helpers::{api_error_text, error_box, lock_text, locked_until, sleep};
 use super::{App, CertContext, CodeLogin, LoginForm, Message, PasswordForm, Screen};
 use crate::i18n::tr;
 
@@ -88,6 +88,7 @@ impl App {
             username,
             password: String::new(),
             error: None,
+            locked_until: None,
             busy: false,
             code: None,
             code_round: 0,
@@ -234,7 +235,7 @@ impl App {
         let Screen::Login(form) = &mut self.screen else {
             return Task::none();
         };
-        if form.busy {
+        if form.busy || lock_text(lang, form.locked_until).is_some() {
             return Task::none();
         }
         if form.username.trim().is_empty() || form.password.is_empty() {
@@ -295,7 +296,12 @@ impl App {
                 Task::none()
             }
             Err(e) => {
-                form.error = Some(api_error_text(lang, &e));
+                form.locked_until = locked_until(&e);
+                // The countdown says the same.
+                form.error = form
+                    .locked_until
+                    .is_none()
+                    .then(|| api_error_text(lang, &e));
                 Task::none()
             }
         }
@@ -308,6 +314,7 @@ impl App {
             new: String::new(),
             repeat: String::new(),
             error: None,
+            locked_until: None,
             busy: false,
         });
         operation::focus_next()
@@ -328,7 +335,7 @@ impl App {
         let Screen::ChangePassword(form) = &mut self.screen else {
             return Task::none();
         };
-        if form.busy {
+        if form.busy || lock_text(lang, form.locked_until).is_some() {
             return Task::none();
         }
         if form.new.is_empty() || form.new != form.repeat {
@@ -378,9 +385,27 @@ impl App {
                 self.open_server(id)
             }
             Err(e) => {
-                form.error = Some(api_error_text(lang, &e));
+                form.locked_until = locked_until(&e);
+                // The countdown says the same.
+                form.error = form
+                    .locked_until
+                    .is_none()
+                    .then(|| api_error_text(lang, &e));
                 Task::none()
             }
+        }
+    }
+
+    /// Lets the user try again once the wait after too many attempts is over.
+    pub(super) fn end_lock(&mut self) {
+        let lang = self.lang;
+        let until = match &mut self.screen {
+            Screen::Login(form) => &mut form.locked_until,
+            Screen::ChangePassword(form) => &mut form.locked_until,
+            _ => return,
+        };
+        if lock_text(lang, *until).is_none() {
+            *until = None;
         }
     }
 
@@ -422,15 +447,17 @@ impl App {
             ),
         ]
         .spacing(gap::S4);
-        if let Some(error) = &form.error {
-            card = card.push(error_box(error.clone()));
+        let locked = lock_text(self.lang, form.locked_until);
+        let can_submit = !form.busy && locked.is_none();
+        if let Some(error) = locked.or_else(|| form.error.clone()) {
+            card = card.push(error_box(error));
         }
         let submit = widget::primary_button(if form.busy {
             self.t("auth.signing_in")
         } else {
             self.t("auth.sign_in")
         })
-        .on_press_maybe((!form.busy).then_some(Message::SubmitLogin));
+        .on_press_maybe(can_submit.then_some(Message::SubmitLogin));
         card = card.push(
             row![
                 widget::secondary_button(self.t("auth.sign_in_with_code"))
@@ -516,15 +543,17 @@ impl App {
             ),
         ]
         .spacing(gap::S4);
-        if let Some(error) = &form.error {
-            card = card.push(error_box(error.clone()));
+        let locked = lock_text(self.lang, form.locked_until);
+        let can_submit = !form.busy && locked.is_none();
+        if let Some(error) = locked.or_else(|| form.error.clone()) {
+            card = card.push(error_box(error));
         }
         card = card.push(
             row![
                 space().width(Length::Fill),
                 widget::secondary_button(self.t("common.cancel")).on_press(Message::OpenServers),
                 widget::primary_button(self.t("auth.save_password"))
-                    .on_press_maybe((!form.busy).then_some(Message::SubmitPasswordChange)),
+                    .on_press_maybe(can_submit.then_some(Message::SubmitPasswordChange)),
             ]
             .spacing(gap::S2),
         );

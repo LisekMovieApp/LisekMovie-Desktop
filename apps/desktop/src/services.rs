@@ -163,6 +163,9 @@ impl Services {
             is_admin: login.user.is_admin,
         });
         self.store.touch(server_id);
+        if let Some(session) = self.store.get(server_id).and_then(|r| self.session(r)) {
+            session.expires_in(login.expires_in);
+        }
         self.store.save().map_err(|e| e.to_string())
     }
 

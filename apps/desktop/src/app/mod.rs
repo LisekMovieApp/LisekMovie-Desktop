@@ -17,7 +17,7 @@ mod view;
 pub(crate) use helpers::{api_error_text, sleep};
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::{Size, Subscription, Task, Theme, keyboard, window};
 
@@ -76,6 +76,8 @@ struct LoginForm {
     username: String,
     password: String,
     error: Option<String>,
+    /// Too many attempts: no new try before this moment.
+    locked_until: Option<Instant>,
     busy: bool,
     /// Signing in with a code approved on another device (server API 1).
     code: Option<CodeLogin>,
@@ -99,6 +101,8 @@ struct PasswordForm {
     new: String,
     repeat: String,
     error: Option<String>,
+    /// Too many attempts: no new try before this moment.
+    locked_until: Option<Instant>,
     busy: bool,
 }
 
@@ -163,6 +167,8 @@ pub enum Message {
     SessionChecked(String, Box<Result<Me, ApiError>>),
     UsernameChanged(String),
     PasswordChanged(String),
+    /// A second of the wait after too many attempts has passed.
+    LockTick,
     SubmitLogin,
     LoggedIn(Box<Result<LoginResponse, ApiError>>),
     /// Sign in with a code shown here and approved on a phone or in a browser.
@@ -417,6 +423,15 @@ impl App {
             && !self.minimized
         {
             subs.push(browser.subscription().map(Message::Browse));
+        }
+        // Counts down the wait after too many attempts.
+        let locked_until = match &self.screen {
+            Screen::Login(form) => form.locked_until,
+            Screen::ChangePassword(form) => form.locked_until,
+            _ => None,
+        };
+        if locked_until.is_some() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::LockTick));
         }
         if let Some(audio) = &self.audio {
             subs.push(audio.subscription().map(Message::Audio));

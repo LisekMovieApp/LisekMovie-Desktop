@@ -1,6 +1,6 @@
 //! Error texts and small helpers.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::widget::{container, text};
 use iced::{Element, Length, Padding, window};
@@ -27,6 +27,31 @@ fn wait_text(seconds: u64) -> String {
         format!("{} s", seconds.max(1))
     } else {
         format!("{} min", seconds.div_ceil(60))
+    }
+}
+
+/// When the next try is allowed after too many attempts (429); `None` for
+/// other errors.
+pub(super) fn locked_until(error: &ApiError) -> Option<Instant> {
+    (error.kind() == ErrorKind::RateLimited)
+        .then(|| Instant::now() + error.retry_after().unwrap_or(Duration::from_secs(60)))
+}
+
+/// `Too many attempts. Try again in 14:37.`, or `None` once the wait is over.
+pub(super) fn lock_text(lang: Lang, until: Option<Instant>) -> Option<String> {
+    let left = until?.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then(|| {
+        let left = countdown(left.as_millis().div_ceil(1000));
+        format!("{} {left}.", tr(lang, "error.rate_limited"))
+    })
+}
+
+/// `45 s`, or minutes and seconds: `14:37`.
+fn countdown(seconds: u128) -> String {
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
     }
 }
 
@@ -103,5 +128,28 @@ pub(super) fn save_png(path: &std::path::Path, shot: &window::Screenshot) {
     match result {
         Ok(()) => tracing::info!(path = %path.display(), "screenshot saved"),
         Err(error) => tracing::error!(%error, "cannot save screenshot"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_are_short_and_readable() {
+        assert_eq!(countdown(45), "45 s");
+        assert_eq!(countdown(60), "1:00");
+        assert_eq!(countdown(877), "14:37");
+        assert_eq!(wait_text(45), "45 s");
+        assert_eq!(wait_text(877), "15 min");
+    }
+
+    #[test]
+    fn the_lock_ends_by_itself() {
+        let now = Instant::now();
+        assert!(lock_text(Lang::En, None).is_none());
+        assert!(lock_text(Lang::En, Some(now)).is_none());
+        let text = lock_text(Lang::En, Some(now + Duration::from_secs(877))).unwrap();
+        assert!(text.contains("14:3"), "{text}");
     }
 }
