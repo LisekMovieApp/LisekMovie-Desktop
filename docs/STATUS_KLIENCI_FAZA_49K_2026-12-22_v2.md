@@ -11,7 +11,7 @@ na prawdziwych urządzeniach**, więc następny krok to próby z list.
 
 | | Co | Stan | Na kim | Jak |
 |---|---|---|---|---|
-| A | Dwa klucze podpisu dla Desktopu (wariant A) | **czeka** | Przemek (osoba wydająca) | niżej |
+| A | Dwa klucze podpisu dla Desktopu (wariant A) | **zrobione** 22.12, publiczne części są w aplikacji; kopie zapasowe plików `.key` robi Przemek | Przemek (osoba wydająca) | niżej |
 | B1 | Próba na telefonie z Androidem | **czeka** | Przemek | Android, `docs/TEST_ANDROID_TV.pl.md`, części A i B |
 | B2 | Próba na emulatorze Android TV | **czeka** | Przemek | ta sama lista, część C |
 | B3 | Próba na prawdziwym telewizorze z pilotem | **czeka**, nieobowiązkowa | kto ma taki sprzęt | ta sama lista, część D |
@@ -19,7 +19,7 @@ na prawdziwych urządzeniach**, więc następny krok to próby z list.
 | D | Próba Desktopu na Windows | **czeka** | Przemek | Desktop, `docs/TEST_DESKTOP.pl.md` |
 | E | Niezatwierdzone zmiany iOS na dysku | **czeka** | Przemek | niżej |
 | F | Połączenie gałęzi z `main` | **czeka** na B–D | tylko po zgodzie Przemka | niżej |
-| G | Wydania | **czeka** na A i F | tylko po zgodzie Przemka | niżej |
+| G | Wydania | **czeka** na F | tylko po zgodzie Przemka | niżej |
 | H | Zmiany w serwerze i plik `docs/ZMIANY_DLA_KLIENTOW_FAZA49.md` | **czeka** | Ty | `proposals/SERVER_TODO.md` w Desktopie |
 
 Listy prób mają przy każdym kroku oczekiwany skutek i miejsce na wynik, a na końcu wzór do wklejenia na czat.
@@ -32,7 +32,7 @@ minisign -G -E -p lisek-spare.pub -s lisek-spare.key
 ```
 Zawartość dwóch plików `.pub` trafia do `assets/update-keys/main.pub` i `assets/update-keys/spare.pub` na gałęzi
 `faza-49-k`. Pliki `.key` nie trafiają nigdzie: ani na GitHuba, ani na czat. Całość: `docs/RELEASE_SIGNING.md`.
-Dopóki kluczy nie ma, zadanie wydania celowo kończy się błędem.
+Zrobione 22.12: oba pliki publiczne są na gałęzi. Kluczami nie podpisano jeszcze żadnego wydania.
 
 **B, C. Skąd wziąć aplikację próbną.** GitHub → Actions → CI → najnowszy zielony przebieg gałęzi `faza-49-k` →
 Artifacts: `LisekMovie-android-test` (Android) albo `LisekMovie-unsigned-ipa` (iPhone, instalacja przez Sideloadly).
