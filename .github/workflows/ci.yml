@@ -25,6 +25,17 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  secrets:
+    # A private key in the repository, also in an older commit, fails the build.
+    name: no private keys
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - run: scripts/check-secrets.sh --self-test
+      - run: scripts/check-secrets.sh
+
   lint:
     name: fmt, clippy, tests
     runs-on: ubuntu-22.04

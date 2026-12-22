@@ -20,6 +20,8 @@ what to do when a key is lost.
   passed off as a newer release.
 
 The private keys never go to this repository, to GitHub, or into a chat.
+`.gitignore` skips key files, and the CI job "no private keys" (`scripts/check-secrets.sh`)
+fails when one gets in anyway, also when a later commit removed it.
 
 ## 1. Make the keys (once)
 

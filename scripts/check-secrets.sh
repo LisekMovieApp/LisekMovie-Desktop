@@ -35,7 +35,7 @@ findings() {
 }
 
 self_test() {
-  local dir body
+  local body
   dir="$(mktemp -d)"
   trap 'rm -rf "$dir"' EXIT
   cd "$dir"

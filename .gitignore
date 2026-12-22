@@ -30,6 +30,10 @@ out/
 !.env.example
 *.pem
 *.key
+*.sec
+minisign.key
+keys/
+klucze/
 *.p12
 *.pfx
 *.keystore

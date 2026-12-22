@@ -758,6 +758,23 @@ mod tests {
         );
     }
 
+    /// The files in `assets/update-keys`: placeholders, or public keys only.
+    #[test]
+    fn the_built_in_keys_are_public_and_readable() {
+        UpdateKeys::parse(&PUBLIC_KEYS).expect("a key in assets/update-keys is broken");
+        let keys = PUBLIC_KEYS.map(|file| {
+            assert!(!file.contains("secret"), "this is a private key");
+            let lines = file.lines().map(str::trim);
+            lines
+                .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("untrusted "))
+                .collect::<Vec<_>>()
+        });
+        assert!(keys.iter().all(|k| k.len() <= 1), "one key per file");
+        if !keys[0].is_empty() {
+            assert_ne!(keys[0], keys[1], "the spare key must be another key");
+        }
+    }
+
     #[test]
     fn swaps_a_folder_and_keeps_data() {
         let root = std::env::temp_dir().join(format!("lisek-swap-{}", std::process::id()));

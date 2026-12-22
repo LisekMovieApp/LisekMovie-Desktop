@@ -605,6 +605,39 @@ mod tests {
     }
 
     #[test]
+    fn broken_or_foreign_public_keys_do_not_pass() {
+        let ((main, main_pub), (_, foreign_pub)) = (pair(), pair());
+        let sums = b"aa  package.msi\n";
+        let signature = sign(&main, sums);
+        // Somebody else's key in the app: the author's releases are refused.
+        let foreign = UpdateKeys::parse(&[&foreign_pub]).unwrap();
+        assert_eq!(
+            foreign.verify(sums, &signature),
+            Err(SignatureError::Invalid)
+        );
+        // A damaged key file stops everything, also next to a good one.
+        let line = main_pub.lines().last().unwrap();
+        let secret = main.sk.to_box(None).unwrap().into_string();
+        for broken in [
+            line[..line.len() - 4].to_owned(),
+            format!("{line}AAAA"),
+            line.replacen("RW", "AA", 1),
+            // A private key pasted in place of the public one.
+            secret,
+        ] {
+            for files in [
+                vec![broken.as_str()],
+                vec![main_pub.as_str(), broken.as_str()],
+            ] {
+                assert_eq!(
+                    UpdateKeys::parse(&files).unwrap_err(),
+                    SignatureError::BadKey
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_secure_or_local_urls() {
         assert!(allowed_url("https://github.com/x"));
         assert!(allowed_url("http://127.0.0.1:8099/x"));
