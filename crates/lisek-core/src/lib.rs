@@ -12,6 +12,7 @@ pub mod books;
 pub mod browse;
 pub mod client;
 pub mod client_info;
+pub mod discovery;
 pub mod download;
 pub mod error;
 pub mod files;

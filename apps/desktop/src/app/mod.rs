@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use iced::{Size, Subscription, Task, Theme, keyboard, window};
 
+use lisek_core::discovery::{Announcement, FoundServer};
 use lisek_core::updates::Release;
 use lisek_core::{
     ApiError, CertificateIssue, ConnectError, LoginResponse, Me, ServerAddress, ServerProbe,
@@ -68,6 +69,8 @@ struct AddServerForm {
     name: String,
     error: Option<String>,
     busy: bool,
+    /// Servers found on the local network, by name.
+    found: Vec<FoundServer>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +158,11 @@ pub enum Message {
     OpenAbout,
     OpenDownloads,
     Downloads(crate::downloads::Message),
+    /// A server announced itself on the local network; not checked yet.
+    ServerAnnounced(Announcement),
+    /// The announced server answered (or nothing there did).
+    ServerFound(Option<FoundServer>),
+    PickFound(FoundServer),
     AddressChanged(String),
     NameChanged(String),
     SubmitServer,
@@ -423,6 +431,9 @@ impl App {
             && !self.minimized
         {
             subs.push(browser.subscription().map(Message::Browse));
+        }
+        if self.settings.find_servers && matches!(self.screen, Screen::AddServer(_)) {
+            subs.push(crate::discovery::subscription().map(Message::ServerAnnounced));
         }
         // Counts down the wait after too many attempts.
         let locked_until = match &self.screen {

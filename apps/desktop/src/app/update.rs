@@ -338,6 +338,35 @@ impl App {
                 self.screen = Screen::AddServer(AddServerForm::default());
                 return operation::focus_next();
             }
+            Message::ServerAnnounced(found) => {
+                let info = self.client_info();
+                return Task::perform(
+                    async move { found.check(&info).await },
+                    Message::ServerFound,
+                );
+            }
+            Message::ServerFound(found) => {
+                if let (Screen::AddServer(form), Some(found)) = (&mut self.screen, found) {
+                    // Announced again: maybe at another address.
+                    form.found.retain(|f| f.key != found.key);
+                    form.found.push(found);
+                    form.found
+                        .sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
+                }
+            }
+            Message::PickFound(found) => {
+                if let Screen::AddServer(form) = &mut self.screen
+                    && !form.busy
+                {
+                    form.address = found.address.as_str().to_owned();
+                    if form.name.trim().is_empty() {
+                        form.name = found.name;
+                    }
+                    // The same way in as a typed address: http and
+                    // certificate rules included.
+                    return self.submit_server();
+                }
+            }
             Message::AddressChanged(value) => {
                 if let Screen::AddServer(form) = &mut self.screen {
                     form.address = value;

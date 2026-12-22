@@ -1069,3 +1069,28 @@ async fn file_status_needs_the_feature_flag() {
     assert_eq!(FileMarks::from(flags).of(id), Some(FileMark::Missing));
     assert!(api.file_status(id).await.unwrap().unwrap().is_missing());
 }
+
+#[tokio::test]
+async fn announced_servers_must_answer_as_announced() {
+    use lisek_core::discovery::Announcement;
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "product": "lisek-server", "server_id": "abc", "server_name": "Dom", "features": []
+        })))
+        .mount(&server)
+        .await;
+    let announce = |id: &'static str, port: u16| {
+        Announcement::read("Salon", ["127.0.0.1".parse().unwrap()], port, move |key| {
+            (key == "id").then_some(id)
+        })
+        .unwrap()
+    };
+    let port = server.address().port();
+    let found = announce("abc", port).check(&info()).await.expect("found");
+    assert_eq!((found.name.as_str(), found.key.as_str()), ("Dom", "abc"));
+    // Another server than the announced one, or nothing there.
+    assert_eq!(announce("other", port).check(&info()).await, None);
+    assert_eq!(announce("abc", 1).check(&info()).await, None);
+}

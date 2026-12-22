@@ -512,6 +512,15 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Programowy zużywa mniej pamięci, GPU płynniej przewija. Automatyczny wybiera programowy, gdy komputer nie ma GPU albo ma do 4 GB RAM. Zmiana działa po ponownym uruchomieniu.",
             "Software uses less memory, GPU scrolls more smoothly. Automatic picks software when the computer has no GPU or 4 GB of RAM or less. Applies after a restart.",
         ),
+        "settings.find_servers" => (
+            "Szukaj serwerów w sieci lokalnej",
+            "Look for servers on the local network",
+        ),
+        "servers.found_title" => ("Znalezione w Twojej sieci", "Found on your network"),
+        "servers.found_none" => (
+            "Szukam serwerów… Jeśli nic się nie pojawi, wpisz adres.",
+            "Looking for servers… If none shows up, type the address.",
+        ),
         "settings.check_updates" => (
             "Sprawdzaj aktualizacje przy starcie",
             "Check for updates at start",

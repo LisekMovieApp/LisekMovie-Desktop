@@ -8,6 +8,7 @@ mod audio;
 mod audiobook;
 mod books;
 mod browse;
+mod discovery;
 mod downloads;
 mod i18n;
 mod images;

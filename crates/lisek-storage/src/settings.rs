@@ -110,6 +110,8 @@ pub struct Settings {
     pub renderer: RendererChoice,
     /// Look for a new version at start (and every few hours).
     pub check_updates: bool,
+    /// List the servers announced on the local network when adding one.
+    pub find_servers: bool,
     /// Download and install a new version found by the check; it goes in
     /// place when the app closes.
     pub auto_update: bool,
@@ -143,6 +145,7 @@ impl Default for Settings {
             volume: 100.0,
             renderer: RendererChoice::Auto,
             check_updates: true,
+            find_servers: true,
             auto_update: true,
             allow_unsigned_updates: false,
             reader_font_size: 19.0,

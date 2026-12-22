@@ -16,6 +16,7 @@ pub enum Change {
     HardwareDecoding(bool),
     AutoplayNext(bool),
     Renderer(RendererChoice),
+    FindServers(bool),
     CheckUpdates(bool),
     AutoUpdate(bool),
     AllowUnsignedUpdates(bool),
@@ -33,6 +34,7 @@ pub fn apply(settings: &mut Settings, change: Change) -> bool {
             settings.renderer = v;
             return restart;
         }
+        Change::FindServers(v) => settings.find_servers = v,
         Change::CheckUpdates(v) => settings.check_updates = v,
         Change::AutoUpdate(v) => settings.auto_update = v,
         Change::AllowUnsignedUpdates(v) => settings.allow_unsigned_updates = v,
@@ -90,6 +92,11 @@ pub fn application<'a>(lang: Lang, settings: &'a Settings) -> Element<'a, Change
         widget::muted(t("settings.ui_language_hint")),
         renderer,
         widget::muted(t("settings.renderer_hint")),
+        switch(
+            t("settings.find_servers"),
+            settings.find_servers,
+            Change::FindServers
+        ),
         switch(
             t("settings.check_updates"),
             settings.check_updates,

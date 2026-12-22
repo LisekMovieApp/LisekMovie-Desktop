@@ -41,6 +41,8 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 # Player: "ends at" in local time.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+# Finds servers on the local network (`_lisek._tcp`).
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Bundled keyboard libraries for the window (src/system_libs.rs).
