@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -52,7 +52,7 @@ jobs:
         run: |
           brew install meson ninja nasm jq pkg-config
           python3 -m pip install --break-system-packages jinja2
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Build
         run: scripts/build-libmpv-unix.sh "$RUNNER_TEMP/libmpv-work" "out/libmpv-${{ matrix.platform }}"
       - name: Pack
@@ -61,7 +61,7 @@ jobs:
           cd out
           tar -cJf "libmpv-${{ matrix.platform }}.tar.xz" "libmpv-${{ matrix.platform }}"
           (sha256sum "libmpv-${{ matrix.platform }}.tar.xz" 2>/dev/null || shasum -a 256 "libmpv-${{ matrix.platform }}.tar.xz") | tee "libmpv-${{ matrix.platform }}.sha256"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: libmpv-${{ matrix.platform }}
           path: |
@@ -69,11 +69,13 @@ jobs:
             out/libmpv-${{ matrix.platform }}.sha256
 
   publish:
+    permissions:
+      contents: write
     needs: build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: dist
           merge-multiple: true
