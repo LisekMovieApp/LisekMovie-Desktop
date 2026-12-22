@@ -353,7 +353,7 @@ jobs:
           retention-days: 14
 
   release:
-    # On a tag: publishes the release. Otherwise, whenever the packages were
+    # On a tag: makes a draft release. Otherwise, whenever the packages were
     # built: a dry run that collects the files and checksums but publishes
     # nothing, so a broken release job shows up before the tag.
     name: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'release (dry run)' }}
@@ -372,6 +372,17 @@ jobs:
           version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           echo "workspace version: $version, tag: $GITHUB_REF_NAME"
           [ "v$version" = "$GITHUB_REF_NAME" ]
+      - name: The update keys are set
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          # Without them the released app could never update itself.
+          for key in main spare; do
+            if ! grep -qvE '^(#|untrusted comment|[[:space:]]*$)' "assets/update-keys/$key.pub"; then
+              echo "::error::assets/update-keys/$key.pub has no key. See docs/RELEASE_SIGNING.md."
+              exit 1
+            fi
+          done
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           path: artifacts
@@ -390,7 +401,9 @@ jobs:
           count="$(ls out | wc -l)"
           echo "files: $count"
           [ "$count" -eq 13 ] || { echo "::error::expected 13 release files, got $count"; exit 1; }
-      - name: Publish pre-release
+      # A draft: apps see the release once the owner has signed SHA256SUMS and
+      # published it (docs/RELEASE_SIGNING.md).
+      - name: Draft release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
@@ -398,4 +411,5 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           name: LisekMovie Desktop ${{ github.ref_name }}
           body_path: docs/releases/${{ github.ref_name }}.md
+          draft: true
           files: out/*

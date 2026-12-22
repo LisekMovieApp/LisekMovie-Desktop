@@ -62,8 +62,9 @@ profile instead). Settings are on the ⚙ screen; the renderer choice applies at
 next start.
 
 **Updates:** the app checks GitHub Releases at start and every 6 hours. A new version
-downloads in the background, is checked against the release's `SHA256SUMS` and goes in
-place when the app closes (or at once with **Restart and update**). The portable zip,
+downloads in the background, is checked against the release's signed `SHA256SUMS`
+([how releases are signed](docs/RELEASE_SIGNING.md)) and goes in place when the app closes
+(or at once with **Restart and update**). The portable zip,
 tar.gz, AppImage and macOS app replace their own files; the Windows installer and the
 `.deb` run their installer after the app exits (`.deb` asks for the password through
 `pkexec`). Both switches are on the ⚙ screen.

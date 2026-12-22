@@ -113,6 +113,9 @@ pub struct Settings {
     /// Download and install a new version found by the check; it goes in
     /// place when the app closes.
     pub auto_update: bool,
+    /// Install releases that carry no signature. A wrong signature is
+    /// refused even so.
+    pub allow_unsigned_updates: bool,
     /// Text size of the e-book reader, in points.
     pub reader_font_size: f32,
     /// Interface language.
@@ -141,6 +144,7 @@ impl Default for Settings {
             renderer: RendererChoice::Auto,
             check_updates: true,
             auto_update: true,
+            allow_unsigned_updates: false,
             reader_font_size: 19.0,
             ui_language: UiLanguage::Auto,
             subtitle_size: 1,

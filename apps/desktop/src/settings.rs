@@ -18,6 +18,7 @@ pub enum Change {
     Renderer(RendererChoice),
     CheckUpdates(bool),
     AutoUpdate(bool),
+    AllowUnsignedUpdates(bool),
     /// Interface language (the app also saves it to the account).
     UiLanguage(UiLanguage),
 }
@@ -34,6 +35,7 @@ pub fn apply(settings: &mut Settings, change: Change) -> bool {
         }
         Change::CheckUpdates(v) => settings.check_updates = v,
         Change::AutoUpdate(v) => settings.auto_update = v,
+        Change::AllowUnsignedUpdates(v) => settings.allow_unsigned_updates = v,
         Change::UiLanguage(v) => settings.ui_language = v,
     }
     false
@@ -99,6 +101,12 @@ pub fn application<'a>(lang: Lang, settings: &'a Settings) -> Element<'a, Change
             Change::AutoUpdate
         ),
         widget::muted(t("settings.auto_update_hint")),
+        switch(
+            t("settings.allow_unsigned"),
+            settings.allow_unsigned_updates,
+            Change::AllowUnsignedUpdates
+        ),
+        widget::muted(t("settings.allow_unsigned_hint")),
     ]
     .spacing(gap::S4)
     .width(Length::Fill)

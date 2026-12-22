@@ -9,7 +9,7 @@ use iced::{Task, keyboard, window};
 
 use lisek_core::ApiError;
 
-use super::helpers::{api_error_text, save_png, sleep};
+use super::helpers::{api_error_text, save_png, sleep, update_error};
 use super::settings::{pick_avatar, probe_player};
 use super::{
     AddServerForm, App, Message, ProfileState, RELEASES_REPO, Screen, UPDATE_INTERVAL, UpdateState,
@@ -255,13 +255,19 @@ impl App {
                 });
                 let install = self.install.clone();
                 let info = self.client_info();
+                let unsigned = self.settings.allow_unsigned_updates;
                 let stream = iced::stream::channel(8, async move |mut out| {
                     use iced::futures::SinkExt;
                     let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
-                    let work =
-                        crate::updater::prepare(install, *release, info, move |got, total| {
+                    let work = crate::updater::prepare(
+                        install,
+                        *release,
+                        info,
+                        unsigned,
+                        move |got, total| {
                             let _ = tx.unbounded_send(Message::UpdateProgress(got, total));
-                        });
+                        },
+                    );
                     let mut work = std::pin::pin!(work);
                     // Progress is forwarded at most every 250 ms.
                     let mut last = std::time::Instant::now();
@@ -302,7 +308,7 @@ impl App {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "update download failed");
-                    self.update = Some(UpdateState::Failed(error));
+                    self.update = Some(UpdateState::Failed(update_error(self.lang, &error)));
                 }
             },
             Message::HideUpdateBar => self.update_bar = false,

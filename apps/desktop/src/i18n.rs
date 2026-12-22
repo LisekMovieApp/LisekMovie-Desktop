@@ -524,6 +524,26 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Nowa wersja pobiera się w tle i instaluje przy zamknięciu programu.",
             "A new version downloads in the background and installs when the app closes.",
         ),
+        "settings.allow_unsigned" => (
+            "Zezwalaj na aktualizacje bez podpisu",
+            "Allow updates without a signature",
+        ),
+        "settings.allow_unsigned_hint" => (
+            "Niezalecane. Podpis potwierdza, że wydanie przygotował autor aplikacji. Bez niego ktoś, kto przejmie konto na GitHubie, mógłby podłożyć własny program.",
+            "Not recommended. The signature proves that the app's author made the release. Without it, someone who takes over the GitHub account could slip in their own program.",
+        ),
+        "update.no_keys" => (
+            "Ta wersja aplikacji nie ma kluczy do sprawdzania podpisu, więc aktualizacja nie została zainstalowana.",
+            "This version of the app has no keys to check signatures with, so the update was not installed.",
+        ),
+        "update.unsigned" => (
+            "To wydanie nie ma podpisu autora, więc nie zostało zainstalowane. Podpis może pojawić się później.",
+            "This release is not signed by the author, so it was not installed. The signature may be added later.",
+        ),
+        "update.bad_signature" => (
+            "Podpis wydania się nie zgadza. Aktualizacja nie została zainstalowana. Nie instaluj tego wydania ręcznie.",
+            "The release's signature does not match. The update was not installed. Do not install this release by hand.",
+        ),
         "settings.restart_needed" => (
             "Uruchom aplikację ponownie, aby zmienić renderer.",
             "Restart the application to change the renderer.",

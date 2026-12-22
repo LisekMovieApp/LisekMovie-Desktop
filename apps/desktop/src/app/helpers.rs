@@ -55,6 +55,21 @@ fn countdown(seconds: u128) -> String {
     }
 }
 
+/// What to tell the user when an update could not be prepared.
+pub(crate) fn update_error(lang: Lang, error: &crate::updater::PrepareError) -> String {
+    use crate::updater::PrepareError;
+    use lisek_core::updates::SignatureError;
+    let key = match error {
+        PrepareError::Other(text) => return text.clone(),
+        PrepareError::Signature(SignatureError::NoKeys | SignatureError::BadKey) => {
+            "update.no_keys"
+        }
+        PrepareError::Signature(SignatureError::Missing) => "update.unsigned",
+        PrepareError::Signature(SignatureError::Invalid) => "update.bad_signature",
+    };
+    tr(lang, key).to_owned()
+}
+
 /// User-facing text for an API error.
 pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
     let key = match error.kind() {

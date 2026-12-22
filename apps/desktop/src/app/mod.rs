@@ -216,7 +216,7 @@ pub enum Message {
     InstallUpdate(Box<Release>),
     /// Bytes received and expected.
     UpdateProgress(u64, u64),
-    UpdatePrepared(Box<Result<crate::updater::Staged, String>>),
+    UpdatePrepared(Box<Result<crate::updater::Staged, crate::updater::PrepareError>>),
     /// Close the app, put the update in place and start the new version.
     RestartForUpdate,
     HideUpdateBar,

@@ -5,8 +5,11 @@
 //! data about the user or their servers. Clients run it only when the user
 //! asks for it (or allowed it in the settings).
 //!
-//! It also downloads a release's packages: every file is checked against the
-//! release's `SHA256SUMS` before it is used.
+//! It also downloads a release's packages. The release's `SHA256SUMS` must
+//! carry a minisign signature (`SHA256SUMS.minisig`) by one of the app's
+//! [`UpdateKeys`]; then every file is checked against it before it is used.
+//! The sums alone only show a damaged download: whoever can change a release
+//! can change them too. See `docs/RELEASE_SIGNING.md`.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -55,6 +58,9 @@ impl Release {
 
 /// Name of the checksum file every release carries.
 pub const CHECKSUMS: &str = "SHA256SUMS";
+
+/// Name of the minisign signature of [`CHECKSUMS`].
+pub const SIGNATURE: &str = "SHA256SUMS.minisig";
 
 /// Largest package the client downloads.
 pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -177,14 +183,118 @@ fn pick_newer(
         })
 }
 
-/// Reads the release's `SHA256SUMS`: file name to lower-case hex digest.
+/// The public keys that may sign a release: the main one and the spare one,
+/// so losing one private key does not cut installed apps off from updates.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateKeys(Vec<minisign_verify::PublicKey>);
+
+impl UpdateKeys {
+    /// Reads minisign public key files (`minisign -G` writes them). A file
+    /// without a key in it is skipped; a broken key is an error.
+    pub fn parse(files: &[&str]) -> Result<Self, SignatureError> {
+        let mut keys = Vec::new();
+        for file in files {
+            let key = file
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("untrusted "));
+            if let Some(key) = key {
+                keys.push(
+                    minisign_verify::PublicKey::from_base64(key)
+                        .map_err(|_| SignatureError::BadKey)?,
+                );
+            }
+        }
+        Ok(Self(keys))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Checks that one of the keys signed `data`.
+    pub fn verify(&self, data: &[u8], signature: &str) -> Result<(), SignatureError> {
+        if self.is_empty() {
+            return Err(SignatureError::NoKeys);
+        }
+        let signature =
+            minisign_verify::Signature::decode(signature).map_err(|_| SignatureError::Invalid)?;
+        if self
+            .0
+            .iter()
+            .any(|key| key.verify(data, &signature, false).is_ok())
+        {
+            Ok(())
+        } else {
+            Err(SignatureError::Invalid)
+        }
+    }
+}
+
+/// Why a release's signature was not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SignatureError {
+    /// This build has no keys to check releases with.
+    #[error("this build has no update keys")]
+    NoKeys,
+    /// A key built into the app cannot be read.
+    #[error("an update key of this build is broken")]
+    BadKey,
+    /// The release carries no signature.
+    #[error("the release is not signed")]
+    Missing,
+    /// The signature is broken, by another key, or for other contents.
+    #[error("the release's signature is not valid")]
+    Invalid,
+}
+
+/// Why a release's checksums cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum ChecksumError {
+    #[error(transparent)]
+    Signature(#[from] SignatureError),
+    #[error(transparent)]
+    Api(#[from] ApiError),
+}
+
+/// Reads the release's `SHA256SUMS` (file name to lower-case hex digest) and
+/// checks its signature. With `allow_unsigned`, a release without a
+/// signature, or a build without keys, is let through; a wrong signature
+/// never is.
 pub async fn checksums(
     release: &Release,
     info: &ClientInfo,
-) -> Result<HashMap<String, String>, ApiError> {
+    keys: &UpdateKeys,
+    allow_unsigned: bool,
+) -> Result<HashMap<String, String>, ChecksumError> {
+    // Decided before anything is downloaded.
+    if !allow_unsigned {
+        if keys.is_empty() {
+            return Err(SignatureError::NoKeys.into());
+        }
+        if release.asset(SIGNATURE).is_none() {
+            return Err(SignatureError::Missing.into());
+        }
+    }
+    let sums = small_asset(release, CHECKSUMS, info).await?;
+    if release.asset(SIGNATURE).is_some() && !keys.is_empty() {
+        let signature = small_asset(release, SIGNATURE, info).await?;
+        keys.verify(&sums, &String::from_utf8_lossy(&signature))?;
+    } else {
+        tracing::warn!(tag = %release.tag, "installing an unsigned release (allowed in the settings)");
+    }
+    Ok(parse_checksums(&String::from_utf8_lossy(&sums)))
+}
+
+/// Downloads a small text file of the release (at most 1 MB).
+async fn small_asset(
+    release: &Release,
+    name: &str,
+    info: &ClientInfo,
+) -> Result<Vec<u8>, ApiError> {
     let asset = release
-        .asset(CHECKSUMS)
-        .ok_or_else(|| ApiError::Decode(format!("the release has no {CHECKSUMS}")))?;
+        .asset(name)
+        .ok_or_else(|| ApiError::Decode(format!("the release has no {name}")))?;
     if !allowed_url(&asset.url) {
         return Err(ApiError::Decode("insecure download address".into()));
     }
@@ -203,9 +313,9 @@ pub async fn checksums(
         return Err(ApiError::from_response(status.as_u16(), None, &body));
     }
     if body.len() > 1024 * 1024 {
-        return Err(ApiError::Decode(format!("{CHECKSUMS} is too large")));
+        return Err(ApiError::Decode(format!("{name} is too large")));
     }
-    Ok(parse_checksums(&String::from_utf8_lossy(&body)))
+    Ok(body.to_vec())
 }
 
 /// Parses `sha256sum` output (`<hex>  <name>` or `<hex> *<name>`).
@@ -440,6 +550,58 @@ mod tests {
         assert_eq!(sums["lisekmovie-0.2.0-linux-x86_64.tar.gz"], a);
         assert_eq!(sums["SETUP.msi"], "b".repeat(64));
         assert_eq!(sums.len(), 2);
+    }
+
+    /// A key pair made for the test and thrown away.
+    fn pair() -> (minisign::KeyPair, String) {
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
+        let public = pair.pk.to_box().unwrap().into_string();
+        (pair, public)
+    }
+
+    fn sign(pair: &minisign::KeyPair, data: &[u8]) -> String {
+        minisign::sign(None, &pair.sk, data, None, None)
+            .unwrap()
+            .into_string()
+    }
+
+    #[test]
+    fn signatures_by_either_key_pass() {
+        let ((main, main_pub), (spare, spare_pub)) = (pair(), pair());
+        let keys = UpdateKeys::parse(&[&main_pub, &spare_pub]).unwrap();
+        let sums = b"aa  package.msi\n";
+        assert_eq!(keys.verify(sums, &sign(&main, sums)), Ok(()));
+        assert_eq!(keys.verify(sums, &sign(&spare, sums)), Ok(()));
+    }
+
+    #[test]
+    fn wrong_signatures_are_refused() {
+        let ((main, main_pub), (stranger, _)) = (pair(), pair());
+        let keys = UpdateKeys::parse(&[&main_pub, "# no spare key yet\n"]).unwrap();
+        let sums = b"aa  package.msi\n";
+        let good = sign(&main, sums);
+        for (data, signature) in [
+            (&b"bb  package.msi\n"[..], good.clone()),
+            (sums, sign(&stranger, sums)),
+            (sums, String::new()),
+            (sums, "not a signature".to_owned()),
+        ] {
+            assert_eq!(
+                keys.verify(data, &signature),
+                Err(SignatureError::Invalid),
+                "{signature}"
+            );
+        }
+        assert_eq!(
+            UpdateKeys::default().verify(sums, &good),
+            Err(SignatureError::NoKeys)
+        );
+        assert_eq!(
+            UpdateKeys::parse(&["untrusted comment: x\nnot-a-key"]).unwrap_err(),
+            SignatureError::BadKey
+        );
+        assert!(UpdateKeys::parse(&["# empty", ""]).unwrap().is_empty());
     }
 
     #[test]
