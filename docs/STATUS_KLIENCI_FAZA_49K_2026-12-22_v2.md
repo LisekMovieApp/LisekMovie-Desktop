@@ -5,7 +5,7 @@ bieżący; tamten zostaje jako opis pierwszego etapu. Ta sama treść leży w `d
 
 **W skrócie:** punkty 2a, 2b, 2c i 2d są zrobione. Punkt 2e czeka na Twój sygnał. Wszystko jest tylko na gałęzi
 `faza-49-k`; nic nie jest połączone z `main` ani wydane, a pull requesty są szkicami. Desktop
-przeszedł dwie częściowe próby na Windows, a Android jedną na emulatorach telefonu i telewizora; **prawdziwego telefonu,
+przeszedł dwie częściowe próby na Windows, a Android trzy na emulatorach telefonu i telewizora; **prawdziwego telefonu,
 telewizora i iPhone'a nadal nikt nie sprawdził**.
 
 ## 1. RĘCZNIE DO ZROBIENIA
@@ -13,8 +13,8 @@ telewizora i iPhone'a nadal nikt nie sprawdził**.
 | | Co | Stan | Na kim | Jak |
 |---|---|---|---|---|
 | A | Dwa klucze podpisu dla Desktopu (wariant A) | **zrobione** 22.12, publiczne części są w aplikacji; kopie zapasowe plików `.key` robi Przemek | Przemek (osoba wydająca) | niżej |
-| B1 | Próba na telefonie z Androidem | **emulator: zrobiona** 22.12, błędy poprawione, druga próba w toku; prawdziwy telefon **czeka** na nowy serwer | Przemek | Android, `docs/TEST_ANDROID_TV.pl.md`, części A i B; wyniki: `docs/TEST_ANDROID_WYNIKI_2026-12-22.pl.md` |
-| B2 | Próba na emulatorze Android TV | **zrobiona** 22.12, błędy poprawione, druga próba w toku | Claude | te same wyniki |
+| B1 | Próba na telefonie z Androidem | **emulator: zrobiona** 22.12, trzy próby, błędy poprawione; prawdziwy telefon **czeka** na nowy serwer | Przemek | Android, `docs/TEST_ANDROID_TV.pl.md`, części A i B; wyniki: `docs/TEST_ANDROID_WYNIKI_2026-12-22.pl.md` |
+| B2 | Próba na emulatorze Android TV | **zrobiona** 22.12, trzy próby, błędy poprawione; ostatnie drobiazgi (667fd85) do obejrzenia | Claude | te same wyniki |
 | B3 | Próba na prawdziwym telewizorze z pilotem | **czeka**, nieobowiązkowa | kto ma taki sprzęt | ta sama lista, część D |
 | C | Próba na iPhonie | **czeka** | Ty | iOS, `docs/TEST_IPHONE.pl.md` |
 | D | Próba Desktopu na Windows | **częściowo zrobiona** 22.12, dwie próby, błędy aplikacji poprawione; zostają kroki A1–A4, B2–B4, C, D2–D4, E, F i sprawdzenie ostatnich poprawek (c81c1a2) | Przemek | wyniki: Desktop, `docs/TEST_DESKTOP_WYNIKI_2026-12-22.pl.md` |
@@ -111,8 +111,8 @@ Pogrubione: doszło w etapie 2. „Tak” znaczy: napisane i sprawdzone testami,
 
 | | Co uruchomiono | Wynik |
 |---|---|---|
-| Desktop | CI, commit 828ff5a: format, clippy, testy, odtwarzacz na 4 systemach, budowanie | 223 testy przeszły, 1 pominięty (wymaga internetu); 5 z 6 platform zbudowane. macOS ARM nie dostał maszyny od GitHuba; ostatnio zbudował się na commicie 5419030, a od tamtej pory kod aplikacji zmienił się tylko w testach |
-| Android | CI, commit f44a6d0: `./gradlew assembleDebug testDebugUnitTest lint`; [przebieg z plikiem .apk](https://github.com/LisekMovieApp/LisekMovie-Android/actions/runs/51148698955) | kod 0 |
+| Desktop | CI, commit 2b19a56: format, clippy, testy, odtwarzacz, budowanie | zielone na 5 z 6 platform, nowy odtwarzacz sprawdzony na Linuksie (x86-64, ARM) i macOS Intel. macOS ARM nie dostał maszyny od GitHuba, więc nowego odtwarzacza na nim nie sprawdzono |
+| Android | CI, commit 667fd85: `./gradlew assembleDebug testDebugUnitTest lint`; [przebieg z plikiem .apk](https://github.com/LisekMovieApp/LisekMovie-Android/actions/runs/51164292663) | kod 0 |
 | iOS | CI, commit 1c7a3ab: budowanie, testy w symulatorze, paczka `.ipa`; [przebieg z plikiem .ipa](https://github.com/LisekMovieApp/LisekMovie-iOS/actions/runs/51102964938) | kod 0; 85 testów przeszło |
 | wszystkie trzy | `scripts/check-secrets.sh --self-test`, `scripts/check-secrets.sh` | kod 0; brak kluczy w plikach i historii |
 
@@ -156,7 +156,8 @@ Decyzje z pierwszego etapu są w poprzednim pliku statusu, część 7.
 - Żadnego prawdziwego urządzenia: Android TV z pilotem, telefonu z Androidem, iPhone'a.
 - Desktopu ręcznie na macOS, Linuksie i ARM. Na Windows: logowania, poleceń z panelu, pokoju z drugą osobą, dwóch okien
   przez godzinę oraz ostatnich poprawek (c81c1a2).
-- Android na emulatorach: przejścia do następnego odcinka, poleceń z panelu, wspólnego oglądania.
+- Android na emulatorach: poleceń z panelu, wspólnego oglądania, prawdziwej konwersji w nowych poprawkach (druga i
+  trzecia próba szły na udawanym serwerze, bo prawdziwy się przenosi).
 - Filmów z dźwiękiem E-AC-3 w niższej jakości na prawdziwym Androidzie i iPhonie; błąd P1-8 powinien dotyczyć także ich.
 - mDNS w domowej sieci; zdalnych poleceń z prawdziwego panelu na telefonie, telewizorze i iPhonie.
 - Telewizji z prawdziwym sygnałem w nowych odtwarzaczach.
