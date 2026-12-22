@@ -318,6 +318,9 @@ pub struct Watch {
     quality_locked: bool,
     /// Reconnecting after the stream broke.
     reconnect: Option<Reconnect>,
+    /// Attempts made since the stream last played: a new session alone does not
+    /// mean that it works again.
+    retries: u32,
     /// The error can be fixed by trying again (network, busy server).
     error_retry: bool,
     /// Recent stalls (start times) and the one going on.
@@ -483,6 +486,7 @@ impl Watch {
             chosen_quality: settings.quality,
             quality_locked: false,
             reconnect: None,
+            retries: 0,
             error_retry: false,
             stalls: Vec::new(),
             stall_since: None,
@@ -560,6 +564,7 @@ impl Watch {
             chosen_quality: Quality::Original,
             quality_locked: true,
             reconnect: None,
+            retries: 0,
             error_retry: false,
             stalls: Vec::new(),
             stall_since: None,
@@ -908,7 +913,12 @@ impl Watch {
                 if !self.error_retry || self.player.is_none() {
                     return Task::none();
                 }
-                let resume_at = self.status.position.map(|p| p.as_secs_f64());
+                // Unknown when nothing has played yet: the server knows the place.
+                let resume_at = self
+                    .status
+                    .position
+                    .or(self.last_position)
+                    .map(|p| p.as_secs_f64());
                 self.error = None;
                 self.error_retry = false;
                 self.reconnect = Some(Reconnect {
@@ -1245,9 +1255,17 @@ impl Watch {
         self.added_subtitles.clear();
         self.stall_since = None;
         self.stalls.clear();
+        if self.retries >= RECONNECT_ATTEMPTS {
+            self.retries = 0;
+            self.error_retry = true;
+            let reason = self.status.error.as_deref().unwrap_or("…");
+            self.error = Some(format!("{} {reason}", self.t("player.failed")));
+            return stop;
+        }
+        let delay = RECONNECT_DELAYS[(self.retries as usize).min(RECONNECT_DELAYS.len() - 1)];
         self.reconnect = Some(Reconnect {
-            attempt: 0,
-            at: Some(Instant::now() + Duration::from_secs(RECONNECT_DELAYS[0])),
+            attempt: self.retries,
+            at: Some(Instant::now() + Duration::from_secs(delay)),
             resume_at,
         });
         stop
@@ -1264,7 +1282,7 @@ impl Watch {
         self.session = None;
         self.error = None;
         self.added_subtitles.clear();
-        self.start(resume_at.or(Some(0.0)))
+        self.start(resume_at)
     }
 
     /// The attempt failed: wait longer, or give up after the last one.
@@ -1763,9 +1781,7 @@ impl Watch {
                 return Task::none();
             }
         };
-        if self.reconnect.take().is_some_and(|r| r.attempt > 0) {
-            self.show_notice(self.t("player.reconnected").to_owned());
-        }
+        self.retries = self.reconnect.take().map_or(0, |r| r.attempt);
         self.settled_from = Instant::now();
         self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
         tracing::info!(
@@ -1916,6 +1932,16 @@ impl Watch {
         }
         self.status = player.status();
         self.track_stall();
+        if self.retries > 0
+            && self.session.is_some()
+            && matches!(
+                self.status.state,
+                PlaybackState::Playing | PlaybackState::Paused
+            )
+        {
+            self.retries = 0;
+            self.show_notice(self.t("player.reconnected").to_owned());
+        }
         if !self.status.ended && self.session.is_some() && self.status.position.is_some() {
             self.last_position = self.status.position;
         }
