@@ -154,6 +154,31 @@ struct Reconnect {
     resume_at: Option<f64>,
 }
 
+/// Where the pointer is on the seek bar. The bar tells when the pointer leaves it, but not
+/// when it was hidden or rebuilt meanwhile; then the next move elsewhere ends the hover.
+#[derive(Debug, Default)]
+struct SeekHover {
+    /// Distance from the left end of the bar (logical pixels).
+    x: Option<f32>,
+    /// The bar has reported a move the player has not heard of yet.
+    reported: bool,
+}
+
+impl SeekHover {
+    fn over(&mut self, x: f32) {
+        *self = Self {
+            x: Some(x),
+            reported: true,
+        };
+    }
+
+    /// The pointer moved somewhere over the player; for a move on the bar, the bar has
+    /// reported it first. True when that ends the hover.
+    fn pointer_moved(&mut self) -> bool {
+        !std::mem::take(&mut self.reported) && self.x.take().is_some()
+    }
+}
+
 /// Seek-bar preview thumbnails, decoded once per item.
 #[derive(Debug)]
 pub struct Trickplay {
@@ -282,7 +307,7 @@ pub struct Watch {
     quality: Quality,
     trickplay: Option<Arc<Trickplay>>,
     /// Pointer position over the seek bar (pixels from its left).
-    seek_hover: Option<f32>,
+    seek_hover: SeekHover,
     /// The thumbnail shown above the seek bar and its time (seconds).
     preview: Option<(TrickplayTile, image::Handle, f64)>,
     /// Quality the user picked (the setting or the player menu); [`Self::quality`]
@@ -450,7 +475,7 @@ impl Watch {
             chapters: Vec::new(),
             quality: settings.quality,
             trickplay: None,
-            seek_hover: None,
+            seek_hover: SeekHover::default(),
             preview: None,
             chosen_quality: settings.quality,
             quality_locked: false,
@@ -526,7 +551,7 @@ impl Watch {
             chapters: Vec::new(),
             quality: Quality::Original,
             trickplay: None,
-            seek_hover: None,
+            seek_hover: SeekHover::default(),
             preview: None,
             chosen_quality: Quality::Original,
             quality_locked: true,
@@ -884,6 +909,9 @@ impl Watch {
             }
             Message::MouseMoved => {
                 self.last_motion = Instant::now();
+                if self.seek_hover.pointer_moved() {
+                    self.update_preview();
+                }
                 Task::none()
             }
             Message::TogglePause => {
@@ -919,12 +947,12 @@ impl Watch {
             }
             Message::SeekHover(x) => {
                 self.last_motion = Instant::now();
-                self.seek_hover = Some(x);
+                self.seek_hover.over(x);
                 self.update_preview();
                 Task::none()
             }
             Message::SeekHoverEnd => {
-                self.seek_hover = None;
+                self.seek_hover = SeekHover::default();
                 self.update_preview();
                 Task::none()
             }
@@ -1651,7 +1679,7 @@ impl Watch {
             return;
         };
         let duration = self.known_duration().as_secs_f64();
-        let seconds = match (self.seek_preview, self.seek_hover) {
+        let seconds = match (self.seek_preview, self.seek_hover.x) {
             (Some(value), _) => f64::from(value),
             (None, Some(x)) if duration > 0.0 => {
                 f64::from((x / self.seekbar_width()).clamp(0.0, 1.0)) * duration
@@ -2007,13 +2035,19 @@ impl Watch {
         } else if let Some(reconnect) = &self.reconnect {
             layers.push(self.reconnect_view(reconnect));
         } else {
-            if (self.session.is_none() && !self.is_offline())
-                || self.status.state == PlaybackState::Loading
-            {
-                layers.push(self.centered(text(self.t("common.loading")).size(font::LG)));
-            } else if self.status.buffering {
-                layers.push(self.centered(text(self.t("player.buffering")).size(font::LG)));
-            }
+            // Always one layer: otherwise the controls above it would change places when
+            // buffering starts or ends, and lose a drag or the pointer on the seek bar.
+            layers.push(
+                if (self.session.is_none() && !self.is_offline())
+                    || self.status.state == PlaybackState::Loading
+                {
+                    self.centered(text(self.t("common.loading")).size(font::LG))
+                } else if self.status.buffering {
+                    self.centered(text(self.t("player.buffering")).size(font::LG))
+                } else {
+                    Space::new().into()
+                },
+            );
             if self.controls_visible() {
                 layers.push(self.controls());
             }
@@ -3013,6 +3047,22 @@ mod tests {
         assert!(!premature_end(Some(Duration::from_secs(119)), duration));
         assert!(!premature_end(None, duration));
         assert!(!premature_end(Some(Duration::ZERO), Duration::ZERO));
+    }
+
+    #[test]
+    fn a_move_away_from_the_seek_bar_ends_the_hover() {
+        let mut hover = SeekHover::default();
+        assert!(!hover.pointer_moved());
+        // On the bar: the bar's own report, then the player's.
+        for x in [10.0, 20.0] {
+            hover.over(x);
+            assert!(!hover.pointer_moved());
+            assert_eq!(hover.x, Some(x));
+        }
+        // Off the bar, which did not say so.
+        assert!(hover.pointer_moved());
+        assert_eq!(hover.x, None);
+        assert!(!hover.pointer_moved());
     }
 
     #[test]
