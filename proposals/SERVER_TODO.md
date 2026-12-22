@@ -6,6 +6,35 @@ Checked against the server on 2026-12-22 (commit `7c70575`).
 
 Priority: **P1** clearly useful soon · **P2** nice to have · **P3** future.
 
+## P1-8. Films with E-AC-3 sound cannot be streamed over HLS
+
+**Symptom.** `GET /api/playback/{id}/hls/master.m3u8` answers 503 and the film never starts. It hits every HLS stream in
+which E-AC-3 is copied, so a lower quality, another audio track or server-made subtitles of such a film, in every client
+that declares `eac3`. Direct play of the same film works. Seen on the real server (a 1080p HEVC film with E-AC-3 5.1 in
+720p) and reproduced with server commit 7c70575 and a made-up HEVC + E-AC-3 film.
+
+**Cause.** `lisek-playback/src/command.rs`, the `-movflags` line near 343:
+`+frag_keyframe+empty_moov+default_base_moof+frag_discont`. With `empty_moov` ffmpeg writes the header before the first
+audio packet, but the E-AC-3 header needs that packet. The server log says
+`Cannot write moov atom before EAC3 packets parsed.`
+
+**Suggested fix.** Add `+delay_moov`, **only when the audio is copied E-AC-3**:
+
+| Stream (server run in the cloud) | today | `+delay_moov` |
+|---|---|---|
+| video re-encoded, E-AC-3 copied, from 0 s and from 60 s | 503 | plays, timestamps match the playlist |
+| video copied, E-AC-3 copied, from 60 s | not run | plays, timestamps match the playlist |
+| video re-encoded, AAC, from 60 s | plays | plays |
+| video copied, AAC, from 60 s | plays | **no packets for 30 s, so do not add it for every stream** |
+
+To look at: re-encoded video with copied E-AC-3 started at 60 s had audio packets about 4 s older than the first picture
+in the first segment. Their timestamps are right, so players should drop them, but it was not tried in a browser, on
+Android or on iOS. E-AC-3 made by the encoder (`AudioCodecOut::Eac3`) was not tested either.
+
+Another way is to turn E-AC-3 into AAC for HLS. It avoids the flag, but costs CPU and the surround bitstream.
+
+**Test to add.** An HLS run of a short film with E-AC-3, from the start and from the middle.
+
 ## P1-7. A short grace period for a spent refresh token
 
 `POST /api/auth/refresh` spends the presented token at once, and presenting it again answers

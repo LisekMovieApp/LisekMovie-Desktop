@@ -5,7 +5,7 @@ bieżący; tamten zostaje jako opis pierwszego etapu. Ta sama treść leży w `d
 
 **W skrócie:** punkty 2a, 2b, 2c i 2d są zrobione. Punkt 2e czeka na Twój sygnał. Wszystko jest tylko na gałęzi
 `faza-49-k`; nic nie jest połączone z `main` ani wydane, a pull requesty są szkicami. Desktop
-przeszedł pierwszą, częściową próbę na Windows; **telefonów, telewizora i iPhone'a nadal nikt nie sprawdził**.
+przeszedł dwie częściowe próby na Windows; **telefonów, telewizora i iPhone'a nadal nikt nie sprawdził**.
 
 ## 1. RĘCZNIE DO ZROBIENIA
 
@@ -16,11 +16,12 @@ przeszedł pierwszą, częściową próbę na Windows; **telefonów, telewizora 
 | B2 | Próba na emulatorze Android TV | **czeka** | Przemek | ta sama lista, część C |
 | B3 | Próba na prawdziwym telewizorze z pilotem | **czeka**, nieobowiązkowa | kto ma taki sprzęt | ta sama lista, część D |
 | C | Próba na iPhonie | **czeka** | Ty | iOS, `docs/TEST_IPHONE.pl.md` |
-| D | Próba Desktopu na Windows | **częściowo zrobiona** 22.12, 8 błędów poprawionych; zostają kroki A1–A4, B2–B4, C, D2–D4, E, F i ponowne sprawdzenie poprawek | Przemek | wyniki: Desktop, `docs/TEST_DESKTOP_WYNIKI_2026-12-22.pl.md` |
+| D | Próba Desktopu na Windows | **częściowo zrobiona** 22.12, dwie próby, błędy aplikacji poprawione; zostają kroki A1–A4, B2–B4, C, D2–D4, E, F i sprawdzenie ostatnich poprawek (c81c1a2) | Przemek | wyniki: Desktop, `docs/TEST_DESKTOP_WYNIKI_2026-12-22.pl.md` |
 | E | Niezatwierdzone zmiany iOS na dysku | **zrobione** 22.12: były tylko różnice końców linii, nic do zapisania | – | – |
 | F | Połączenie gałęzi z `main` | **czeka** na B–D | tylko po zgodzie Przemka | niżej |
 | G | Wydania | **czeka** na F | tylko po zgodzie Przemka | niżej |
-| H | Zmiany w serwerze i plik `docs/ZMIANY_DLA_KLIENTOW_FAZA49.md` | **czeka** | Ty | `proposals/SERVER_TODO.md` w Desktopie |
+| H | Zmiany w serwerze i plik `docs/ZMIANY_DLA_KLIENTOW_FAZA49.md` | **czeka** | Ty | `proposals/SERVER_TODO.md` w Desktopie. **Najpilniejsze: P1-8**, filmy z dźwiękiem E-AC-3 nie ruszają w niższej jakości |
+| I | Nowszy FFmpeg w odtwarzaczu Desktopu dla Linuksa i macOS | **czeka** na zgodę Przemka, bo wymaga opublikowania nowej paczki odtwarzacza | Claude | wyniki próby, punkt 12 |
 
 Listy prób mają przy każdym kroku oczekiwany skutek i miejsce na wynik, a na końcu wzór do wklejenia na czat.
 
@@ -136,6 +137,8 @@ procesorem ARM. To nie jest błąd kodu; ten sam commit przeszedł na maszynie I
 | iOS: testy dźwięku i ekranów czekają na skutek, a nie stały czas | Maszyny GitHuba bywają wielokrotnie wolniejsze |
 | Desktop: na liście napisów jest „Automatycznie” | Bez wyboru decydują ustawienia odtwarzacza, a strona pokazywała ścieżkę, która wcale się nie włączała |
 | Desktop: w wąskim oknie odtwarzacz chowa ±10 s, suwak głośności i godzinę końca | Inaczej nie mieszczą się napisy, ustawienia i pełny ekran; klawisze działają dalej |
+| Desktop: wybrany dźwięk i napisy odtwarzacz bierze wprost z pliku, gdy film idzie w oryginalnej jakości | Serwer nie musi wtedy przygotowywać strumienia; omija to też błąd P1-8 |
+| Desktop: gdy samoczynnie obniżona jakość dwa razy nie ruszy, aplikacja wraca do wybranej | Inaczej film stawał, choć w wybranej jakości działał |
 | Desktop i iOS: przed pierwszym obrazem zgłaszana jest ostatnia znana pozycja, nie 0 | Zerwany strumień albo szybkie zamknięcie kasowało zapisane miejsce |
 
 Decyzje z pierwszego etapu są w poprzednim pliku statusu, część 7.
@@ -148,7 +151,8 @@ Decyzje z pierwszego etapu są w poprzednim pliku statusu, część 7.
 ## 7. Czego nie sprawdzono
 - Żadnego prawdziwego urządzenia: Android TV z pilotem, telefonu z Androidem, iPhone'a.
 - Desktopu ręcznie na macOS, Linuksie i ARM. Na Windows: logowania, poleceń z panelu, pokoju z drugą osobą, dwóch okien
-  przez godzinę oraz poprawek z 22.12.
+  przez godzinę oraz ostatnich poprawek (c81c1a2).
+- Filmów z dźwiękiem E-AC-3 w niższej jakości na Androidzie i iPhonie; błąd P1-8 powinien dotyczyć także ich.
 - mDNS w domowej sieci; zdalnych poleceń z prawdziwego panelu na telefonie, telewizorze i iPhonie.
 - Telewizji z prawdziwym sygnałem w nowych odtwarzaczach.
 - iPhone: obraz w obrazie (symulator go nie ma), napisy z osobnych plików i wspólne oglądanie z prawdziwym serwerem,

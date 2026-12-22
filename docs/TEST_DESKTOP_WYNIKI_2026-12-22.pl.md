@@ -1,8 +1,7 @@
 # Wyniki próby Desktopu na Windows, 22 grudnia 2026
 
-Próbę przeprowadził Claude na laptopie Przemka: Windows, wersja 0.4.7 zbudowana z commita d258e03, prawdziwy serwer.
-Numery kroków są z `docs/TEST_DESKTOP.pl.md`. Poprawki są na gałęzi `faza-49-k` i **nie były jeszcze sprawdzone na laptopie**;
-sprawdzono je testami i na wersji uruchomionej w chmurze z zastępczym serwerem.
+Próby przeprowadził Claude na laptopie Przemka: Windows, wersja 0.4.7, prawdziwy serwer. Pierwsza próba: commit d258e03,
+druga, po poprawkach: commit d13321b. Numery kroków są z `docs/TEST_DESKTOP.pl.md`. Poprawki są na gałęzi `faza-49-k`.
 
 | Krok | Wynik | Uwagi |
 |---|---|---|
@@ -21,7 +20,7 @@ Poza listą działały: przewijanie, podgląd nad paskiem, ±10 s, pauza, głoś
 Obejrzane strony: główna, filmy, seriale, anime, audiobooki, e-booki, moja lista, telewizja, szukanie, pobrane, ustawienia.
 Dźwięku i płynności obrazu nie oceniano.
 
-## Znalezione błędy
+## Pierwsza próba: znalezione błędy
 
 | | Co się działo | Stan |
 |---|---|---|
@@ -36,3 +35,27 @@ Dźwięku i płynności obrazu nie oceniano.
 
 Bez zmian: „Koniec o” liczy całą długość filmu, tak samo jak strona WWW. Po starcie aplikacja pokazuje listę serwerów.
 Audiobooki i e-booki nie miały okładek; nie sprawdzono, czy pliki je zawierają.
+
+## Druga próba, po poprawkach
+
+| Co sprawdzono | Wynik |
+|---|---|
+| Miniatura nad paskiem znika (5 na 5 prób) | **zaliczone** |
+| „Wyłączone” i „Automatycznie” na liście napisów, polskie nazwy ścieżek | **zaliczone** |
+| „Polski” albo „Angielski” wybrany na stronie filmu „Heartland” | **niezaliczone**: film nie ruszał, punkt 9 |
+| Szybkie zmiany dźwięku i napisów | miejsce w filmie zostaje (**zaliczone**), ale jakość sama spadła do 720p i film stanął, punkty 9 i 10 |
+| Małe okna, wszystkie rozmiary | **zaliczone**; w najmniejszym listy pokazują 1–2 wiersze |
+| Polskie nazwy, wcięcia, strzałki, menu konta | **zaliczone** |
+| „…” w tytułach audiobooków, tło górnego menu | **niezaliczone**, punkt 11 |
+
+Komunikatów o ponownym łączeniu (punkt 2) nie sprawdzano osobno na laptopie, tylko w chmurze.
+
+| | Co się działo | Stan |
+|---|---|---|
+| 9 | Film z dźwiękiem E-AC-3 nie rusza, gdy serwer musi go przygotować (niższa jakość, inny dźwięk, napisy z serwera) | **błąd serwera**, opis i propozycja: `proposals/SERVER_TODO.md`, P1-8. Aplikacja go omija przy „Oryginalnej” jakości: wybrany dźwięk i napisy bierze wprost z pliku. W 720p taki film nadal nie ruszy |
+| 10 | Szybkie zmiany ścieżek liczyły się jako zacięcia i obniżały jakość | **poprawione**; gdy obniżona jakość nie działa, aplikacja wraca do wybranej |
+| 11 | Długie tytuły audiobooków bez „…”, tekst widoczny pod górnym menu, Esc przy otwartym menu konta, napisy pod paskiem w najmniejszym oknie | **poprawione** |
+| 12 | Linux (znalezione w chmurze, macOS prawdopodobnie tak samo): strumień przygotowany przez serwer nie rusza od środka filmu ani po przewinięciu | **do zrobienia**: znany błąd FFmpeg [#7359](https://trac.ffmpeg.org/ticket/7359) w wersji 7.1.1, z którą zbudowano nasz odtwarzacz. Nowsza wersja działa. Windows ma nowszy odtwarzacz |
+
+Poprawki 9–11 (commit c81c1a2) sprawdzono testami, a 9 i 10 także w aplikacji uruchomionej w chmurze z prawdziwym kodem
+serwera. **Na laptopie jeszcze ich nie sprawdzano.**
