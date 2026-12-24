@@ -1,6 +1,6 @@
 //! The "My list" page.
 
-use iced::widget::{Row, button, column, text};
+use iced::widget::{Row, Stack, button, column, text};
 use iced::{ContentFit, Element, Length};
 
 use lisek_core::WatchState;
@@ -43,17 +43,16 @@ impl Browser {
                             .color(color::TEXT_MUTED),
                     );
                 }
-                button(
-                    column![
-                        self.picture(&poster, POSTER_W, POSTER_H, ContentFit::Cover),
-                        caption
-                    ]
-                    .spacing(gap::S1_5),
-                )
-                .padding(4)
-                .style(style::button_card)
-                .on_press(Message::OpenItem(entry.id.clone()))
-                .into()
+                let mut art =
+                    Stack::new().push(self.picture(&poster, POSTER_W, POSTER_H, ContentFit::Cover));
+                if let Some(mark) = self.marks.of(&entry.id) {
+                    art = art.push(self.file_badge(mark, POSTER_W));
+                }
+                button(column![art, caption].spacing(gap::S1_5))
+                    .padding(4)
+                    .style(style::button_card)
+                    .on_press(Message::OpenItem(entry.id.clone()))
+                    .into()
             }))
             .spacing(gap::S3)
             .wrap()

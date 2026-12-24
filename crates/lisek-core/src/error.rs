@@ -84,6 +84,9 @@ pub enum ErrorKind {
     /// (`503 transcode_capacity_reached`). Trying later or the original
     /// quality helps.
     ServerBusy,
+    /// The administrator's limits do not let the server convert this file
+    /// (`403 transcode_limit_exceeded`). The original quality may still play.
+    TranscodeLimit,
     /// The item or endpoint does not exist.
     NotFound,
     /// The item is known, but its file is missing on the server.
@@ -261,6 +264,7 @@ fn classify(status: u16, code: Option<&str>) -> ErrorKind {
         (403, Some("device_blocked")) => ErrorKind::DeviceBlocked,
         (426, _) | (_, Some("client_update_required")) => ErrorKind::UpdateRequired,
         (_, Some("transcode_capacity_reached")) => ErrorKind::ServerBusy,
+        (_, Some("transcode_limit_exceeded")) => ErrorKind::TranscodeLimit,
         (403, _) => ErrorKind::Forbidden,
         (404, Some("media_file_unavailable")) => ErrorKind::FileUnavailable,
         (404, _) => ErrorKind::NotFound,
@@ -397,6 +401,13 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::UpdateRequired);
         let e = ApiError::from_response(401, None, br#"{"error_code":"refresh_token_reused"}"#);
         assert_eq!(e.kind(), ErrorKind::SessionExpired);
+    }
+
+    #[test]
+    fn a_conversion_limit_is_not_a_missing_permission() {
+        let e = ApiError::from_response(403, None, br#"{"error_code":"transcode_limit_exceeded"}"#);
+        assert_eq!(e.kind(), ErrorKind::TranscodeLimit);
+        assert!(!e.is_temporary());
     }
 
     #[test]

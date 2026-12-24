@@ -3,11 +3,11 @@
 use iced::widget::{Stack, button, column, container, image, row, sensor, stack, text};
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 
-use lisek_core::MediaItem;
+use lisek_core::{FileMark, MediaItem};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
-use super::widgets::{CardBadge, card_badge, progress_bar};
+use super::widgets::{CardBadge, card_badge, fit_line, progress_bar};
 use super::{Browser, CARD_H, CARD_W, LOAD_AHEAD, Message, POSTER_H, POSTER_W};
 use crate::images::{Shape, wide_key};
 
@@ -47,10 +47,36 @@ impl Browser {
             &picture,
             &item.title,
             caption,
-            badge,
+            (badge, self.marks.of(&item.id)),
             None,
             self.open_message(item),
         )
+    }
+
+    /// The file mark of a card, top right (web `CardFlag`).
+    pub(super) fn file_badge<'a>(&self, mark: FileMark, width: f32) -> Element<'a, Message> {
+        container(self.file_chip(mark))
+            .padding(gap::S1_5)
+            .width(Length::Fixed(width))
+            .align_right(Length::Fixed(width))
+            .into()
+    }
+
+    /// "Niedostępne" or "Zreuploadowano".
+    pub(super) fn file_chip<'a>(&self, mark: FileMark) -> Element<'a, Message> {
+        let (key, tint) = match mark {
+            FileMark::Missing => ("files.missing", color::WARNING),
+            FileMark::Reuploaded => ("files.reuploaded", color::SUCCESS),
+        };
+        container(
+            text(self.t(key))
+                .size(font::XS)
+                .font(widget::semibold())
+                .color(tint),
+        )
+        .padding(Padding::from([2.0, gap::S1_5]))
+        .style(style::container_badge_tinted(tint))
+        .into()
     }
 
     /// The 16:9 tile of [`Self::wide_card`] and the continue-watching card.
@@ -59,12 +85,12 @@ impl Browser {
         picture: &str,
         title: &str,
         caption: Option<String>,
-        badge: Option<CardBadge>,
+        (badge, mark): (Option<CardBadge>, Option<FileMark>),
         progress: Option<f32>,
         message: Message,
     ) -> Element<'a, Message> {
         let mut lines = column![
-            text(title.to_owned())
+            text(fit_line(title, font::SM, CARD_W - 2.0 * gap::S2))
                 .size(font::SM)
                 .color(color::TEXT_PRIMARY)
                 .wrapping(text::Wrapping::None),
@@ -119,6 +145,9 @@ impl Browser {
                 );
             }
             None => {}
+        }
+        if let Some(mark) = mark {
+            layers = layers.push(self.file_badge(mark, CARD_W));
         }
         if let Some(progress) = progress {
             layers = layers.push(
@@ -214,8 +243,11 @@ impl Browser {
                 .into(),
             );
         }
+        if let Some(mark) = self.marks.of(&item.id) {
+            poster.push(self.file_badge(mark, width));
+        }
         let mut caption = column![
-            text(item.title.as_str())
+            text(fit_line(&item.title, font::SM, width))
                 .size(font::SM)
                 .color(color::TEXT_PRIMARY)
                 .wrapping(text::Wrapping::None),

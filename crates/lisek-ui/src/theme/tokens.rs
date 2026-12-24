@@ -57,6 +57,8 @@ pub mod color {
     pub const GOLD_TINT: Color = Color::from_rgba8(0xbd, 0xa2, 0x4d, 0.15);
     /// black/60: modal scrim.
     pub const SCRIM: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.60);
+    /// black/80: behind the administrator's message, readable over any video.
+    pub const REMOTE_SCRIM: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0.80);
 
     // States.
     /// red-400: error text.

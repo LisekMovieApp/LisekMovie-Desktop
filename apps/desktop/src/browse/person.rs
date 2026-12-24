@@ -61,7 +61,10 @@ impl Browser {
                 .as_deref()
                 .filter(|c| !c.is_empty())
                 .map(|c| format!("{} {c}", self.t("person.as")))
-                .unwrap_or_else(|| entry.roles.join(", "));
+                .unwrap_or_else(|| {
+                    let roles = entry.roles.iter().map(|r| crate::names::role(self.lang, r));
+                    roles.collect::<Vec<_>>().join(", ")
+                });
             column![
                 self.poster_card(&entry.item),
                 text(role)

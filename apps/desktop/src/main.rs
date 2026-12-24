@@ -8,12 +8,15 @@ mod audio;
 mod audiobook;
 mod books;
 mod browse;
+mod discovery;
 mod downloads;
 mod i18n;
 mod images;
+mod live;
 mod log_buffer;
 mod media;
 mod music;
+mod names;
 mod reader;
 mod services;
 mod settings;
@@ -21,6 +24,7 @@ mod stats;
 mod system;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod system_libs;
+mod together;
 mod updater;
 mod watch;
 

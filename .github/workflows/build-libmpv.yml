@@ -40,9 +40,21 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git jq xz-utils \
-            build-essential pkg-config nasm python3-pip ninja-build \
+            build-essential pkg-config python3-pip ninja-build python3.9 \
             libasound2-dev libpulse-dev libfontconfig1-dev zlib1g-dev binutils
           python3 -m pip install --upgrade "meson>=1.4" jinja2
+          # mpv's own build scripts need Python 3.9; meson stays on 3.8 (its
+          # launcher names /usr/bin/python3).
+          ln -s /usr/bin/python3.9 /usr/local/bin/python3
+          # FFmpeg's x86 assembly needs a newer nasm than Ubuntu 20.04 has
+          # (2.14); this is the source of Ubuntu 24.04's package.
+          if [ "$(uname -m)" = x86_64 ]; then
+            curl -fsSL --retry 3 -o /tmp/nasm.tar.xz \
+              http://archive.ubuntu.com/ubuntu/pool/universe/n/nasm/nasm_2.16.01.orig.tar.xz
+            echo "c77745f4802375efeee2ec5c0ad6b7f037ea9c87c92b149a9637ff099f162558  /tmp/nasm.tar.xz" | sha256sum -c
+            mkdir /tmp/nasm && tar -xf /tmp/nasm.tar.xz -C /tmp/nasm --strip-components 1
+            (cd /tmp/nasm && ./configure --prefix=/usr/local && make -j4 && make install)
+          fi
           # mpv links with --prefer-static; the system's static archives are
           # not built with -fPIC, so these system libraries must link shared.
           rm -f /usr/lib/*-linux-gnu/libfontconfig.a /usr/lib/*-linux-gnu/libuuid.a \

@@ -161,6 +161,20 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "details.genres" => ("Gatunki", "Genres"),
         "details.studios" => ("Wytwórnie", "Studios"),
         "details.writers" => ("Scenariusz", "Writers"),
+        "files.missing" => ("Niedostępne", "Unavailable"),
+        "files.reuploaded" => ("Zreuploadowano", "Re-uploaded"),
+        "files.play_unavailable" => (
+            "Plik niedostępny, nie można odtworzyć",
+            "File unavailable, cannot be played",
+        ),
+        "files.missing_note" => (
+            "Serwer nie znajduje pliku na dysku. Odtwarzanie wróci samo, gdy plik się pojawi.",
+            "The server cannot find the file on disk. Playback comes back on its own once the file returns.",
+        ),
+        "files.resolution" => ("Rozdzielczość", "Resolution"),
+        "files.size" => ("Rozmiar", "Size"),
+        "files.codec" => ("Kodek", "Codec"),
+        "files.duration" => ("Czas trwania", "Length"),
         "home.badge_new_episodes" => ("Nowe odcinki", "New Episodes"),
         "home.badge_new_movie" => ("Nowość", "New"),
         "home.badge_new_season" => ("Nowy sezon", "New Season"),
@@ -193,6 +207,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "player.quality_lowered" => (
             "Wolne połączenie: obniżono jakość do {quality}. Zmienisz ją w ustawieniach odtwarzacza.",
             "Slow connection: quality lowered to {quality}. Change it in the player settings.",
+        ),
+        "player.quality_original_only" => (
+            "Serwer nie potrafi obniżyć jakości tego filmu. Odtwarzam w oryginalnej.",
+            "The server cannot lower the quality of this video. Playing the original.",
         ),
         "stats.title" => ("Statystyki odtwarzania", "Playback statistics"),
         "stats.direct" => ("Odtwarzanie bezpośrednie", "Direct play"),
@@ -333,6 +351,12 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "details.video" => ("Wideo", "Video"),
         "details.audio" => ("Dźwięk", "Audio"),
         "details.subtitles" => ("Napisy", "Subtitles"),
+        "details.subtitles_auto" => ("Automatycznie", "Automatic"),
+        "role.actor" => ("Aktor", "Actor"),
+        "role.director" => ("Reżyser", "Director"),
+        "role.writer" => ("Scenarzysta", "Writer"),
+        "role.producer" => ("Producent", "Producer"),
+        "role.composer" => ("Kompozytor", "Composer"),
         "details.subtitles_off" => ("Wyłączone", "Off"),
         "details.tags" => ("Znaczniki:", "Tags:"),
         "details.ends_at" => ("Koniec o {time}", "Ends at {time}"),
@@ -399,6 +423,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "error.auto_retry" => (
             "Spróbuję ponownie sam za kilka sekund.",
             "I will try again by myself in a few seconds.",
+        ),
+        "error.transcode_limit" => (
+            "Ten film przekracza limity konwersji ustawione przez administratora serwera.",
+            "This video exceeds the conversion limits set by the server's administrator.",
         ),
         "error.server_busy" => (
             "Serwer jest zajęty: zbyt wiele osób ogląda z konwersją. Spróbuj za chwilę albo wybierz jakość Oryginalna.",
@@ -498,6 +526,24 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Programowy zużywa mniej pamięci, GPU płynniej przewija. Automatyczny wybiera programowy, gdy komputer nie ma GPU albo ma do 4 GB RAM. Zmiana działa po ponownym uruchomieniu.",
             "Software uses less memory, GPU scrolls more smoothly. Automatic picks software when the computer has no GPU or 4 GB of RAM or less. Applies after a restart.",
         ),
+        "settings.find_servers" => (
+            "Szukaj serwerów w sieci lokalnej",
+            "Look for servers on the local network",
+        ),
+        "remote.message" => (
+            "Wiadomość od administratora",
+            "Message from the administrator",
+        ),
+        "remote.warning" => (
+            "Ostrzeżenie od administratora",
+            "Warning from the administrator",
+        ),
+        "remote.ok" => ("OK", "OK"),
+        "servers.found_title" => ("Znalezione w Twojej sieci", "Found on your network"),
+        "servers.found_none" => (
+            "Szukam serwerów… Jeśli nic się nie pojawi, wpisz adres.",
+            "Looking for servers… If none shows up, type the address.",
+        ),
         "settings.check_updates" => (
             "Sprawdzaj aktualizacje przy starcie",
             "Check for updates at start",
@@ -510,6 +556,26 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Nowa wersja pobiera się w tle i instaluje przy zamknięciu programu.",
             "A new version downloads in the background and installs when the app closes.",
         ),
+        "settings.allow_unsigned" => (
+            "Zezwalaj na aktualizacje bez podpisu",
+            "Allow updates without a signature",
+        ),
+        "settings.allow_unsigned_hint" => (
+            "Niezalecane. Podpis potwierdza, że wydanie przygotował autor aplikacji. Bez niego ktoś, kto przejmie konto na GitHubie, mógłby podłożyć własny program.",
+            "Not recommended. The signature proves that the app's author made the release. Without it, someone who takes over the GitHub account could slip in their own program.",
+        ),
+        "update.no_keys" => (
+            "Ta wersja aplikacji nie ma kluczy do sprawdzania podpisu, więc aktualizacja nie została zainstalowana.",
+            "This version of the app has no keys to check signatures with, so the update was not installed.",
+        ),
+        "update.unsigned" => (
+            "To wydanie nie ma podpisu autora, więc nie zostało zainstalowane. Podpis może pojawić się później.",
+            "This release is not signed by the author, so it was not installed. The signature may be added later.",
+        ),
+        "update.bad_signature" => (
+            "Podpis wydania się nie zgadza. Aktualizacja nie została zainstalowana. Nie instaluj tego wydania ręcznie.",
+            "The release's signature does not match. The update was not installed. Do not install this release by hand.",
+        ),
         "settings.restart_needed" => (
             "Uruchom aplikację ponownie, aby zmienić renderer.",
             "Restart the application to change the renderer.",
@@ -521,6 +587,81 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "item.season_watched" => ("Oznacz sezon jako obejrzany", "Mark season as watched"),
         "item.chapters" => ("Rozdziały", "Chapters"),
         "item.chapter" => ("Rozdział", "Chapter"),
+        "live.title" => ("Telewizja na żywo", "Live TV"),
+        "live.channels" => ("Kanały", "Channels"),
+        "live.guide" => ("Program TV", "TV guide"),
+        "live.all" => ("Wszystkie kanały", "All channels"),
+        "live.now" => ("Teraz", "Now"),
+        "live.next" => ("{time}: {title}", "{time}: {title}"),
+        "live.no_program" => ("Brak informacji o programie", "No programme information"),
+        "live.empty" => (
+            "Brak kanałów. Dodaje je administrator serwera.",
+            "No channels. The server's administrator adds them.",
+        ),
+        "live.more" => ("Pokaż więcej kanałów", "Show more channels"),
+        "live.watch" => ("Oglądaj kanał", "Watch the channel"),
+        "live.badge" => ("NA ŻYWO", "LIVE"),
+        "live.tuning" => ("Włączanie kanału {channel}…", "Tuning in to {channel}…"),
+        "live.capacity" => (
+            "Za dużo osób ogląda teraz telewizję na żywo. Spróbuj później.",
+            "Too many people are watching live TV right now. Try again later.",
+        ),
+        "live.unavailable" => (
+            "Ten kanał nie nadaje albo jest nieosiągalny.",
+            "This channel is off the air or cannot be reached.",
+        ),
+        "live.not_found" => (
+            "Ten kanał już nie istnieje.",
+            "This channel no longer exists.",
+        ),
+        "live.failed" => (
+            "Nie udało się odtworzyć kanału.",
+            "The channel could not be played.",
+        ),
+        "together.title" => ("Wspólne oglądanie", "Watch together"),
+        "together.watch" => ("Oglądaj z innymi", "Watch with others"),
+        "together.menu" => ("Dołącz do pokoju", "Join a room"),
+        "together.opening" => ("Otwieranie pokoju…", "Opening a room…"),
+        "together.share" => (
+            "Wyślij ten link (albo kod) osobom, z którymi chcesz oglądać:",
+            "Send this link (or the code) to the people you want to watch with:",
+        ),
+        "together.copy" => ("Kopiuj link", "Copy link"),
+        "together.copied" => ("Link skopiowany", "Link copied"),
+        "together.how" => (
+            "Każdy, kto dołączy, widzi ten sam moment: odtwarzanie, pauza i przewijanie są wspólne. Każdy widz potrzebuje własnego konta.",
+            "Everyone who joins sees the same moment: play, pause and seeking are shared. Each viewer needs their own account.",
+        ),
+        "together.start" => ("Zacznij oglądać", "Start watching"),
+        "together.ask_code" => (
+            "Wpisz kod pokoju albo wklej link, który ktoś Ci wysłał:",
+            "Type the room code, or paste the link somebody sent you:",
+        ),
+        "together.code" => ("Kod pokoju", "Room code"),
+        "together.join" => ("Dołącz", "Join"),
+        "together.joining" => ("Dołączanie do pokoju…", "Joining the room…"),
+        "together.room" => ("Pokój {code}", "Room {code}"),
+        "together.connecting" => ("Łączenie z pokojem…", "Connecting to the room…"),
+        "together.played" => ("{name}: odtwarzanie", "{name} resumed"),
+        "together.paused" => ("{name}: pauza", "{name} paused"),
+        "together.moved" => ("{name}: przewinięcie", "{name} jumped"),
+        "together.not_found" => (
+            "Ten pokój już nie istnieje.",
+            "This room does not exist any more.",
+        ),
+        "together.full" => ("Ten pokój jest pełny.", "This room is full."),
+        "together.sign_in" => (
+            "Zaloguj się ponownie, aby dołączyć.",
+            "Sign in again to join.",
+        ),
+        "together.too_many" => (
+            "Na serwerze jest otwartych zbyt wiele pokoi. Spróbuj później.",
+            "Too many rooms are open on the server. Try again later.",
+        ),
+        "together.wrong_code" => (
+            "Kod pokoju ma sześć liter i cyfr.",
+            "A room code has six letters and digits.",
+        ),
         "my_list.title" => ("Moja lista", "My list"),
         "my_list.empty" => (
             "Twoja lista jest pusta. Dodaj filmy i seriale przyciskiem serca.",
@@ -539,6 +680,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "music.genres" => ("Gatunki", "Genres"),
         "profile.title" => ("Profil", "Profile"),
         "profile.change_avatar" => ("Zmień awatar", "Change avatar"),
+        "profile.games" => ("Gry w przeglądarce", "Games in the browser"),
         "profile.remove_avatar" => ("Usuń awatar", "Remove avatar"),
         "profile.avatar_hint" => (
             "JPEG, PNG, WebP lub GIF, do 10 MB. Awatar widać też w panelu WWW.",

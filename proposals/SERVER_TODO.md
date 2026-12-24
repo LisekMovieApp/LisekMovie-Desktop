@@ -6,6 +6,39 @@ Checked against the server on 2026-12-22 (commit `7c70575`).
 
 Priority: **P1** clearly useful soon · **P2** nice to have · **P3** future.
 
+## P1-8. Films with E-AC-3 sound cannot be streamed over HLS
+
+**Symptom.** `GET /api/playback/{id}/hls/master.m3u8` answers 503 and the film never starts. It hits every HLS stream in
+which E-AC-3 is copied, so a lower quality, another audio track or server-made subtitles of such a film, in every client
+that declares `eac3`. Direct play of the same film works. Seen on the real server (a 1080p HEVC film with E-AC-3 5.1 in
+720p) and reproduced with server commit 7c70575 and a made-up HEVC + E-AC-3 film.
+
+**Confirmed on the new server** (1.1.0-beta, 2026-12-24 12:13): the journal has the line quoted below four times in 15
+seconds, each followed by `status=503` on `/hls/master.m3u8`. Since then the clients play the original by themselves when
+a lower quality does not start, so the film can be watched, but not in a lower quality.
+
+**Cause.** `lisek-playback/src/command.rs`, the `-movflags` line near 343:
+`+frag_keyframe+empty_moov+default_base_moof+frag_discont`. With `empty_moov` ffmpeg writes the header before the first
+audio packet, but the E-AC-3 header needs that packet. The server log says
+`Cannot write moov atom before EAC3 packets parsed.`
+
+**Suggested fix.** Add `+delay_moov`, **only when the audio is copied E-AC-3**:
+
+| Stream (server run in the cloud) | today | `+delay_moov` |
+|---|---|---|
+| video re-encoded, E-AC-3 copied, from 0 s and from 60 s | 503 | plays, timestamps match the playlist |
+| video copied, E-AC-3 copied, from 60 s | not run | plays, timestamps match the playlist |
+| video re-encoded, AAC, from 60 s | plays | plays |
+| video copied, AAC, from 60 s | plays | **no packets for 30 s, so do not add it for every stream** |
+
+To look at: re-encoded video with copied E-AC-3 started at 60 s had audio packets about 4 s older than the first picture
+in the first segment. Their timestamps are right, so players should drop them, but it was not tried in a browser, on
+Android or on iOS. E-AC-3 made by the encoder (`AudioCodecOut::Eac3`) was not tested either.
+
+Another way is to turn E-AC-3 into AAC for HLS. It avoids the flag, but costs CPU and the surround bitstream.
+
+**Test to add.** An HLS run of a short film with E-AC-3, from the start and from the middle.
+
 ## P1-7. A short grace period for a spent refresh token
 
 `POST /api/auth/refresh` spends the presented token at once, and presenting it again answers
@@ -72,6 +105,29 @@ and it grows with every title watched.
 
 Until then: clients fetch the full list and filter it themselves.
 
+## P2-8. A download the iPhone can play
+
+`POST /api/media/{id}/download-ticket` gives the original file, often MKV, which iOS cannot
+open. A parameter such as `"container": "mp4"` would repack it (video copied, sound converted
+to AAC where needed) without touching the original.
+
+Until then: the iPhone app downloads only MP4, M4V and MOV and says so for other files.
+
+## P2-9. `ETag` or `Last-Modified` on downloads
+
+`GET` of a download supports `Range`, but says nothing about which version of the file it is.
+A download continued after the file was replaced can join two different files.
+
+Until then: clients compare the size and start over when it changed.
+
+## P2-10. Sound formats the client can play
+
+Music and audiobook tracks say `native: true` also for Ogg Vorbis and Opus. An iPhone cannot
+play Ogg. As with video, the client could send the formats it plays, or ask for the converted
+stream itself.
+
+Until then: tracks in these formats end with an error on the iPhone.
+
 ## P3-3. Typed WebSocket events in OpenAPI
 
 Document the `ServerEvent` JSON (`ready`, `library_changed`, `scan_progress`) as schemas,
@@ -93,7 +149,7 @@ so non-web clients don't need to read server code.
 - **P2-1 Client version:** read from the login body or the headers, shown with the device.
 - **P2-3 Own sessions:** `/api/auth/devices`, `DELETE /api/auth/sessions/{id}`,
   `POST /api/auth/sessions/revoke-others`. No client shows them yet.
-- **P3-1 LAN discovery:** announced as `_lisek._tcp.local.` (not `_lisekmovie._tcp`). No
-  client looks for it yet.
+- **P3-1 LAN discovery:** announced as `_lisek._tcp.local.` (not `_lisekmovie._tcp`).
+  All clients look for it.
 - **P3-2 Session refresh:** `"refresh": true` at login and `POST /api/auth/refresh`; used by
   all clients.

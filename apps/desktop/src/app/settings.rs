@@ -130,6 +130,15 @@ fn settings_card<'a>(
 }
 
 impl App {
+    /// The server's page with games, for the browser: it has them, the app does not.
+    fn games_link(&self, server_id: &str) -> Option<String> {
+        if self.report.games.as_deref() != Some(server_id) {
+            return None;
+        }
+        let server = self.services.as_ref()?.store.get(server_id)?;
+        Some(server.address.join("games").to_string())
+    }
+
     /// The signed-in account: avatar with change and remove buttons.
     fn profile_view(&self) -> Option<Element<'_, Message>> {
         let browser = self.browser()?;
@@ -162,6 +171,21 @@ impl App {
             .style(style::button_secondary)
             .on_press_maybe((!busy && me.avatar_url.is_some()).then_some(Message::RemoveAvatar)),
         );
+        if let Some(url) = self.games_link(&browser.server_id) {
+            buttons = buttons.push(
+                button(
+                    row![
+                        widget::icon(Icon::External, 16.0, color::TEXT_BODY),
+                        text(self.t("profile.games")).size(font::SM),
+                    ]
+                    .spacing(gap::S1_5)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([gap::S2, gap::S4]))
+                .style(style::button_secondary)
+                .on_press(Message::OpenServerPage(url)),
+            );
+        }
         let mut info = column![
             text(me.user.username.clone())
                 .size(font::XL)

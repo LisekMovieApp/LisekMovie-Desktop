@@ -329,6 +329,9 @@ impl App {
             ),
         ]
         .spacing(gap::S4);
+        if self.settings.find_servers {
+            card = card.push(self.found_servers(form));
+        }
         if let Some(error) = &form.error {
             card = card.push(error_box(error.clone()));
         }
@@ -347,6 +350,44 @@ impl App {
             .spacing(gap::S2),
         );
         self.card(card)
+    }
+
+    /// Servers that answered on the local network; one click connects.
+    fn found_servers<'a>(&'a self, form: &'a AddServerForm) -> Element<'a, Message> {
+        let title = text(self.t("servers.found_title"))
+            .size(font::SM)
+            .color(color::TEXT_BODY);
+        if form.found.is_empty() {
+            return column![title, widget::muted(self.t("servers.found_none"))]
+                .spacing(gap::S1)
+                .into();
+        }
+        let rows = form.found.iter().map(|found| {
+            button(
+                row![
+                    widget::icon(Icon::Tv, size::ICON, color::GOLD),
+                    column![
+                        text(found.name.as_str())
+                            .size(font::BASE)
+                            .font(widget::semibold()),
+                        text(found.address.as_str())
+                            .size(font::SM)
+                            .color(color::TEXT_MUTED),
+                    ]
+                    .spacing(2),
+                ]
+                .spacing(gap::S4)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(gap::S3)
+            .style(style::button_row(false))
+            .on_press_maybe((!form.busy).then(|| Message::PickFound(found.clone())))
+            .into()
+        });
+        column![title, Column::with_children(rows).spacing(gap::S2)]
+            .spacing(gap::S2)
+            .into()
     }
 
     pub(super) fn unencrypted_view<'a>(&'a self, probe: &'a ServerProbe) -> Element<'a, Message> {

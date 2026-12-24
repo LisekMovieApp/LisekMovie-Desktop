@@ -7,17 +7,19 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 
-use lisek_core::{Chapter, Credit, Episode, ItemDetails, MediaItem};
+use lisek_core::{
+    Chapter, Credit, Episode, FileDifference, FileMark, FileStatus, ItemDetails, MediaItem,
+};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
 use super::widgets::{
-    audio_label, chip, clip_text, episode_request, fit_box, format_runtime, info_chip, initials,
-    progress_bar, round_action, subtitle_label, tip,
+    audio_label, chip, clip_text, episode_request, file_size, fit_box, fit_line, format_runtime,
+    info_chip, initials, play_off, progress_bar, round_action, subtitle_label, tip,
 };
 use super::{
     BAND_H, Browser, Choice, DETAIL_OVERLAP, DETAIL_POSTER_H, DETAIL_POSTER_W, ItemState, Load,
-    Message, NAV_H, PERSON_H, PERSON_W,
+    Message, NAV_H, PERSON_H, PERSON_W, SUBTITLES_AUTO,
 };
 
 impl Browser {
@@ -35,7 +37,7 @@ impl Browser {
         page = page.push(self.item_header(state, item));
         if let Some(details) = &state.details {
             page = page.push(self.padded(self.details_block(details)));
-            if !details.chapters.is_empty() && !item.is_series() {
+            if !details.chapters.is_empty() && !item.is_series() && !self.file_missing(state) {
                 page = page.push(self.chapters_row(item, &details.chapters));
             }
         }
@@ -68,8 +70,10 @@ impl Browser {
         let wide = self.width >= 1024.0;
         let (poster_w, poster_h, overlap) = if wide {
             (DETAIL_POSTER_W, DETAIL_POSTER_H, DETAIL_OVERLAP)
-        } else {
+        } else if self.width >= 720.0 {
             (192.0, 288.0, 112.0)
+        } else {
+            (112.0, 168.0, 80.0)
         };
 
         // The band: backdrop at 40 %, fades, the logo right of centre.
@@ -193,6 +197,7 @@ impl Browser {
         );
 
         // Round actions (web `actionButton`, `MediaActions`).
+        let missing = self.file_missing(state);
         let mut actions = Row::new().spacing(gap::S1).align_y(Alignment::Center);
         if !item.is_series() && !item.is_collection() {
             let play = |from_start| {
@@ -206,22 +211,44 @@ impl Browser {
                     ..Default::default()
                 })
             };
-            actions = actions
-                .push(round_action(
-                    Icon::Play,
-                    self.t("home.play"),
-                    true,
+            if missing {
+                actions = actions.push(play_off(self.t("files.play_unavailable"), 52.0));
+            } else {
+                actions = actions
+                    .push(round_action(
+                        Icon::Play,
+                        self.t("home.play"),
+                        true,
+                        false,
+                        play(false),
+                    ))
+                    .push(round_action(
+                        Icon::Replay,
+                        self.t("player.start_over"),
+                        false,
+                        false,
+                        play(true),
+                    ));
+            }
+            if self.can_share && !missing {
+                let request = crate::watch::PlayRequest {
+                    item_id: item.id.clone(),
+                    title: item.title.clone(),
+                    subheading: item.year.map(|y| y.to_string()),
+                    ..Default::default()
+                };
+                actions = actions.push(round_action(
+                    Icon::Users,
+                    self.t("together.watch"),
                     false,
-                    play(false),
-                ))
-                .push(round_action(
-                    Icon::Replay,
-                    self.t("player.start_over"),
                     false,
-                    false,
-                    play(true),
+                    Message::Together(super::together::Message::Open(Box::new(request))),
                 ));
-            if let Some(download) = self.download_action(item) {
+            }
+            if let Some(download) = self
+                .download_action(item)
+                .filter(|_| !missing || self.downloaded.contains_key(&item.id))
+            {
                 actions = actions.push(download);
             }
         }
@@ -254,9 +281,18 @@ impl Browser {
                     Message::ToggleFavorite,
                 ));
         }
-        let top = row![container(heading).width(Length::Fill), actions]
-            .spacing(gap::S4)
-            .align_y(Alignment::Center);
+        let top: Element<'a, Message> = if self.width >= 720.0 {
+            row![container(heading).width(Length::Fill), actions]
+                .spacing(gap::S4)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            // No room beside the title: the buttons under it, in as many lines
+            // as they need.
+            column![heading, actions.wrap().vertical_spacing(gap::S1)]
+                .spacing(gap::S3)
+                .into()
+        };
 
         let mut right = column![
             top,
@@ -264,6 +300,14 @@ impl Browser {
                 .style(style::container_tab_line_dim),
         ]
         .spacing(20.0);
+        if missing {
+            right = right.push(self.file_note(
+                FileMark::Missing,
+                vec![self.t("files.missing_note").to_owned()],
+            ));
+        } else if let Some(file) = state.file.as_ref().filter(|f| f.reuploaded_at.is_some()) {
+            right = right.push(self.file_note(FileMark::Reuploaded, self.reupload_facts(file)));
+        }
         if let Some(pickers) = details
             .filter(|_| !item.is_series() && !item.is_collection())
             .and_then(|d| self.track_pickers(state, d))
@@ -324,6 +368,61 @@ impl Browser {
             .into()
     }
 
+    /// The shown item has no file to play.
+    fn file_missing(&self, state: &ItemState) -> bool {
+        match &state.file {
+            Some(file) => file.is_missing(),
+            None => self.marks.of(&state.id) == Some(FileMark::Missing),
+        }
+    }
+
+    /// The file's mark with what it means, or what changed (web
+    /// `FileStatusBar`).
+    fn file_note<'a>(&self, mark: FileMark, facts: Vec<String>) -> Element<'a, Message> {
+        let mut line = Row::new()
+            .spacing(gap::S3)
+            .align_y(Alignment::Center)
+            .push(self.file_chip(mark));
+        for fact in facts {
+            line = line.push(text(fact).size(font::SM).color(color::TEXT_BODY));
+        }
+        line.wrap().vertical_spacing(gap::S1).into()
+    }
+
+    /// The day the file was replaced, then "Rozdzielczość: 720p → 1080p"
+    /// for each known fact that changed.
+    fn reupload_facts(&self, file: &FileStatus) -> Vec<String> {
+        let mut facts = Vec::new();
+        if let Some(day) = file
+            .reuploaded_at
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        {
+            let day = day.with_timezone(&chrono::Local);
+            facts.push(day.format("%d.%m.%Y").to_string());
+        }
+        let changes = file
+            .reupload_change
+            .as_ref()
+            .map(lisek_core::ReuploadChange::differences)
+            .unwrap_or_default();
+        facts.extend(changes.into_iter().map(|change| {
+            let (key, before, after) = match change {
+                FileDifference::Height(b, a) => {
+                    ("files.resolution", format!("{b}p"), format!("{a}p"))
+                }
+                FileDifference::Size(b, a) => ("files.size", file_size(b), file_size(a)),
+                FileDifference::Codec(b, a) => ("files.codec", b, a),
+                FileDifference::Duration(b, a) => {
+                    let time = |s| crate::watch::format_time(Duration::from_secs_f64(s));
+                    ("files.duration", time(b), time(a))
+                }
+            };
+            format!("{}: {before} → {after}", self.t(key))
+        }));
+        facts
+    }
+
     /// Video line and audio/subtitle pickers before playing (web `StreamPicker`).
     fn track_pickers<'a>(
         &'a self,
@@ -339,7 +438,7 @@ impl Browser {
                 .color(color::TEXT_BODY)
                 .width(Length::Fixed(104.0))
         };
-        let mut lines = column![].spacing(10.0);
+        let mut lines = column![].spacing(10.0).max_width(524.0);
         if let Some(video) = details.video.as_ref().filter(|v| !v.label.is_empty()) {
             lines = lines.push(
                 row![
@@ -357,7 +456,7 @@ impl Browser {
                 .iter()
                 .map(|a| Choice {
                     id: a.index.to_string(),
-                    label: audio_label(a),
+                    label: audio_label(self.lang, a),
                 })
                 .collect();
             let current = state
@@ -377,28 +476,29 @@ impl Browser {
                     pick_list(options, current, Message::PickAudio)
                         .text_size(font::SM)
                         .padding(Padding::from([gap::S2, gap::S3]))
-                        .width(Length::Fixed(420.0))
+                        .width(Length::Fill)
                         .style(style::pick_list),
                 ]
                 .align_y(Alignment::Center),
             );
         }
-        let mut options = vec![Choice {
-            id: String::new(),
-            label: self.t("details.subtitles_off").to_owned(),
-        }];
+        let mut options = vec![
+            Choice {
+                id: SUBTITLES_AUTO.to_owned(),
+                label: self.t("details.subtitles_auto").to_owned(),
+            },
+            Choice {
+                id: String::new(),
+                label: self.t("details.subtitles_off").to_owned(),
+            },
+        ];
         options.extend(details.subtitle_tracks.iter().map(|s| Choice {
             id: s.id.clone(),
-            label: subtitle_label(s),
+            label: subtitle_label(self.lang, s),
         }));
         let current = match &state.subtitle_pick {
             Some(id) => options.iter().find(|c| &c.id == id).cloned(),
-            None => details
-                .subtitle_tracks
-                .iter()
-                .find(|s| s.is_default || s.forced)
-                .and_then(|s| options.iter().find(|c| c.id == s.id).cloned())
-                .or_else(|| options.first().cloned()),
+            None => options.first().cloned(),
         };
         lines = lines.push(
             row![
@@ -406,7 +506,7 @@ impl Browser {
                 pick_list(options, current, Message::PickSubtitle)
                     .text_size(font::SM)
                     .padding(Padding::from([gap::S2, gap::S3]))
-                    .width(Length::Fixed(420.0))
+                    .width(Length::Fill)
                     .style(style::pick_list),
             ]
             .align_y(Alignment::Center),
@@ -461,9 +561,7 @@ impl Browser {
                 .audio_tracks
                 .iter()
                 .map(|a| {
-                    a.title
-                        .clone()
-                        .or(a.language.clone())
+                    crate::names::track(self.lang, a.language.as_deref(), a.title.as_deref())
                         .unwrap_or_else(|| format!("#{}", a.index))
                 })
                 .collect::<Vec<_>>()
@@ -475,9 +573,7 @@ impl Browser {
                 .subtitle_tracks
                 .iter()
                 .map(|s| {
-                    s.title
-                        .clone()
-                        .or(s.language.clone())
+                    crate::names::track(self.lang, s.language.as_deref(), s.title.as_deref())
                         .unwrap_or_else(|| s.id.clone())
                 })
                 .collect::<Vec<_>>()
@@ -522,6 +618,7 @@ impl Browser {
                 .episodes
                 .iter()
                 .filter(|e| !self.downloaded.contains_key(&e.id))
+                .filter(|e| self.marks.of(&e.id) != Some(FileMark::Missing))
                 .map(|e| episode_request(series, *number, e))
                 .collect();
             heading = heading.push(
@@ -644,10 +741,20 @@ impl Browser {
         if episode.watched {
             meta.push(self.t("browse.watched").to_owned());
         }
-        let mut info = column![
+        let mark = self.marks.of(&episode.id);
+        let missing = mark == Some(FileMark::Missing);
+        let mut heading = row![
             text(title.clone())
                 .size(font::BASE)
-                .font(widget::semibold()),
+                .font(widget::semibold())
+        ]
+        .spacing(gap::S2)
+        .align_y(Alignment::Center);
+        if let Some(mark) = mark {
+            heading = heading.push(self.file_chip(mark));
+        }
+        let mut info = column![
+            heading.wrap(),
             text(meta.join(" · "))
                 .size(font::XS)
                 .color(color::TEXT_MUTED),
@@ -660,16 +767,25 @@ impl Browser {
                     .color(color::TEXT_BODY),
             );
         }
-        let play =
-            widget::icon_button(Icon::Play).on_press(Message::Play(crate::watch::PlayRequest {
-                item_id: episode.id.clone(),
-                title: title.clone(),
-                from_start: false,
-                start_at: None,
-                subheading: Some(meta.join(" · ")).filter(|m| !m.is_empty()),
-                ..Default::default()
-            }));
-        let download = self.episode_download(series, season, episode);
+        let play: Element<'a, Message> = if missing {
+            play_off(self.t("files.play_unavailable"), 36.0)
+        } else {
+            widget::icon_button(Icon::Play)
+                .on_press(Message::Play(crate::watch::PlayRequest {
+                    item_id: episode.id.clone(),
+                    title: title.clone(),
+                    from_start: false,
+                    start_at: None,
+                    subheading: Some(format!("S{season}:{}", episode.number())),
+                    ..Default::default()
+                }))
+                .into()
+        };
+        let download = if missing && !self.downloaded.contains_key(&episode.id) {
+            Space::new().into()
+        } else {
+            self.episode_download(series, season, episode)
+        };
         button(
             row![thumb, container(info).width(Length::Fill), download, play]
                 .spacing(gap::S4)
@@ -689,7 +805,7 @@ impl Browser {
                 .character
                 .clone()
                 .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| credit.role.clone());
+                .unwrap_or_else(|| crate::names::role(self.lang, &credit.role));
             let photo: Element<'a, Message> =
                 match credit.image_url.as_deref().filter(|u| !u.is_empty()) {
                     Some(url) if !self.images.failed(url) => {
@@ -708,11 +824,11 @@ impl Browser {
                 };
             let card = column![
                 photo,
-                text(credit.name.as_str())
+                text(fit_line(&credit.name, font::SM, PERSON_W))
                     .size(font::SM)
                     .color(color::TEXT_PRIMARY)
                     .wrapping(text::Wrapping::None),
-                text(role)
+                text(fit_line(&role, font::XS, PERSON_W))
                     .size(font::XS)
                     .color(color::TEXT_MUTED)
                     .wrapping(text::Wrapping::None),
@@ -747,7 +863,9 @@ impl Browser {
             button(
                 column![
                     self.picture(&chapter.image_url, 200.0, 112.0, ContentFit::Cover),
-                    text(name).size(font::SM).wrapping(text::Wrapping::None),
+                    text(fit_line(&name, font::SM, 200.0))
+                        .size(font::SM)
+                        .wrapping(text::Wrapping::None),
                     text(time).size(font::XS).color(color::TEXT_MUTED),
                 ]
                 .spacing(gap::S1)

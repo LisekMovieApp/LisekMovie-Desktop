@@ -18,6 +18,8 @@ pub(super) struct ReportState {
     /// Whether the server takes reports, and which server that was
     /// (`None` until asked).
     available: Option<(String, bool)>,
+    /// The server known to have games on its web page.
+    pub(super) games: Option<String>,
     /// The form is open (the card shows only a button before).
     open: bool,
     description: text_editor::Content,
@@ -33,6 +35,7 @@ impl Default for ReportState {
     fn default() -> Self {
         Self {
             available: None,
+            games: None,
             open: false,
             description: text_editor::Content::new(),
             category: ReportCategory::Other,
@@ -88,6 +91,11 @@ impl App {
         let state = &mut self.report;
         match message {
             ReportMessage::Features(server, features) => {
+                // Games are older than `image_variants` and have no feature of their own.
+                state.games = features
+                    .iter()
+                    .any(|f| f == "image_variants")
+                    .then(|| server.clone());
                 state.available = Some((server, features.iter().any(|f| f == reports::FEATURE)));
             }
             ReportMessage::Open => {

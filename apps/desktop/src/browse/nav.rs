@@ -9,8 +9,11 @@ use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, brand, style, widget};
 
 use super::home::hero_items;
-use super::widgets::{avatar, tip};
+use super::widgets::{avatar, row_id, tip};
 use super::{Browser, Load, Message, NAV_H, Page};
+
+/// Key of the tabs among the rows that scroll sideways.
+const NAV_ROW: &str = "nav";
 
 impl Browser {
     // ---- view --------------------------------------------------------------
@@ -63,16 +66,59 @@ impl Browser {
                 Message::OpenLibrary(library.id.clone()),
             ));
         }
+        if self.has_live {
+            tabs = tabs.push(nav_link(
+                self.t("live.title"),
+                !elsewhere && matches!(self.page, Page::Live(_)),
+                Message::OpenLive,
+            ));
+        }
         tabs = tabs.push(nav_link(
             self.t("nav.my_list"),
             !elsewhere && matches!(self.page, Page::MyList(_)),
             Message::OpenMyList,
         ));
-        let tabs = scrollable(tabs)
+        let list = scrollable(tabs)
+            .id(row_id(NAV_ROW))
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(0).scroller_width(0),
             ))
+            .on_scroll(|viewport| {
+                let (bounds, content) = (viewport.bounds(), viewport.content_bounds());
+                Message::RowScrolled(
+                    NAV_ROW.to_owned(),
+                    viewport.absolute_offset().x,
+                    (content.width - bounds.width).max(0.0),
+                    bounds.width,
+                )
+            })
             .width(Length::Fill);
+        // Tabs that do not fit: arrows at both ends, and the wheel moves them.
+        let mut tabs = row![].align_y(Alignment::Center).width(Length::Fill);
+        let state = self.rows.get(NAV_ROW).copied().filter(|r| r.max > 1.0);
+        let arrow = |glyph: Icon, direction: f32, on: bool| {
+            button(widget::icon(
+                glyph,
+                20.0,
+                if on {
+                    color::TEXT_STRONG
+                } else {
+                    color::TEXT_DISABLED
+                },
+            ))
+            .padding(gap::S1)
+            .style(style::button_nav(false))
+            .on_press_maybe(on.then(|| Message::RowPage(NAV_ROW.to_owned(), direction)))
+        };
+        tabs = tabs.push(state.map(|r| arrow(Icon::ChevronLeft, -1.0, r.x > 1.0)));
+        tabs = tabs.push(mouse_area(list).on_scroll(|delta| {
+            let lines = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. } => y,
+                iced::mouse::ScrollDelta::Pixels { y, .. } => y / 60.0,
+            };
+            Message::RowPage(NAV_ROW.to_owned(), -lines.clamp(-1.0, 1.0) * 0.4)
+        }));
+        tabs = tabs.push(state.map(|r| arrow(Icon::ChevronRight, 1.0, r.x < r.max - 1.0)));
 
         let picture: Element<'_, Message> = match &self.me {
             Some(me) => tooltip(
@@ -114,6 +160,9 @@ impl Browser {
     /// The account menu over the page, while it is open: who is signed in,
     /// settings, downloads, server switch and sign out (web `UserMenu`).
     pub fn overlay(&self) -> Option<Element<'_, Message>> {
+        if let Some(dialog) = &self.dialog {
+            return Some(self.dialog_view(dialog));
+        }
         if !self.menu_open {
             return None;
         }
@@ -153,6 +202,13 @@ impl Browser {
             .on_press(Message::MenuPick(Box::new(message)))
             .into()
         };
+        let join = self.can_share.then(|| {
+            entry(
+                Icon::Users,
+                self.t("together.menu"),
+                Message::Together(super::together::Message::AskCode),
+            )
+        });
         let entries = column![
             entry(Icon::Settings, self.t("nav.settings"), Message::About),
             entry(
@@ -160,6 +216,7 @@ impl Browser {
                 self.t("downloads.title"),
                 Message::OpenDownloads
             ),
+            join,
             entry(Icon::Tv, self.t("nav.switch_server"), Message::SwitchServer),
             entry(Icon::Logout, self.t("auth.sign_out"), Message::Logout),
         ]

@@ -12,7 +12,8 @@
 //! | Linux tar.gz folder | `…-linux-<arch>.tar.gz` | files swapped in place |
 //! | macOS `.app` | `…-macos-<arch>.dmg` | bundle swapped in place |
 //!
-//! Every download is checked against the release's `SHA256SUMS` first.
+//! Every download is checked first: the release's `SHA256SUMS` must be signed
+//! by one of [`PUBLIC_KEYS`], and the package must match it.
 //! Packages are downloaded and unpacked while the app runs; the swap happens
 //! when the app closes (or restarts for the update), and the next start
 //! removes what the swap left behind.
@@ -22,12 +23,40 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use lisek_core::ClientInfo;
-use lisek_core::updates::{self, Release};
+use lisek_core::updates::{self, ChecksumError, Release, SignatureError, UpdateKeys};
 
 /// Suffix of a file or bundle replaced by an update; removed at the next start.
 const OLD: &str = ".lisek-old";
 /// Folder (in the installation) where an update is unpacked.
 const STAGING: &str = ".lisek-update";
+
+/// The keys that may sign releases: main and spare. The owner makes them and
+/// keeps the private halves; see `docs/RELEASE_SIGNING.md`.
+const PUBLIC_KEYS: [&str; 2] = [
+    include_str!("../../../assets/update-keys/main.pub"),
+    include_str!("../../../assets/update-keys/spare.pub"),
+];
+
+/// Why an update was not prepared.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PrepareError {
+    #[error(transparent)]
+    Signature(#[from] SignatureError),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<String> for PrepareError {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}
+
+impl From<&str> for PrepareError {
+    fn from(text: &str) -> Self {
+        Self::Other(text.to_owned())
+    }
+}
 
 /// How this copy of the app is installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,13 +184,14 @@ pub fn installable(install: &Install, release: &Release) -> bool {
 }
 
 /// Downloads, checks and unpacks the update. `progress` gets
-/// `(received, total)` in bytes.
+/// `(received, total)` in bytes. `allow_unsigned` is the user's setting.
 pub async fn prepare(
     install: Install,
     release: Release,
     info: ClientInfo,
+    allow_unsigned: bool,
     mut progress: impl FnMut(u64, u64),
-) -> Result<Staged, String> {
+) -> Result<Staged, PrepareError> {
     let name = install
         .package(&release.version)
         .ok_or("no package for this installation")?;
@@ -169,9 +199,13 @@ pub async fn prepare(
         .asset(&name)
         .ok_or_else(|| format!("the release has no {name}"))?
         .clone();
-    let sums = updates::checksums(&release, &info)
+    let keys = UpdateKeys::parse(&PUBLIC_KEYS)?;
+    let sums = updates::checksums(&release, &info, &keys, allow_unsigned)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            ChecksumError::Signature(e) => PrepareError::Signature(e),
+            ChecksumError::Api(e) => PrepareError::Other(e.to_string()),
+        })?;
     let expected = sums
         .get(&name)
         .ok_or_else(|| format!("{name} is missing from SHA256SUMS"))?
@@ -722,6 +756,23 @@ mod tests {
             old_path(Path::new("/Applications/LisekMovie.app")),
             PathBuf::from("/Applications/LisekMovie.lisek-old.app")
         );
+    }
+
+    /// The files in `assets/update-keys`: placeholders, or public keys only.
+    #[test]
+    fn the_built_in_keys_are_public_and_readable() {
+        UpdateKeys::parse(&PUBLIC_KEYS).expect("a key in assets/update-keys is broken");
+        let keys = PUBLIC_KEYS.map(|file| {
+            assert!(!file.contains("secret"), "this is a private key");
+            let lines = file.lines().map(str::trim);
+            lines
+                .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("untrusted "))
+                .collect::<Vec<_>>()
+        });
+        assert!(keys.iter().all(|k| k.len() <= 1), "one key per file");
+        if !keys[0].is_empty() {
+            assert_ne!(keys[0], keys[1], "the spare key must be another key");
+        }
     }
 
     #[test]

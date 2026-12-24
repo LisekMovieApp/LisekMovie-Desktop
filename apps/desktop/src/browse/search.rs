@@ -90,9 +90,13 @@ impl Browser {
                 button(
                     column![
                         text(p.name.as_str()).size(font::SM),
-                        text(p.character.clone().unwrap_or_else(|| p.role.clone()))
-                            .size(font::XS)
-                            .color(color::TEXT_MUTED),
+                        text(
+                            p.character
+                                .clone()
+                                .unwrap_or_else(|| crate::names::role(self.lang, &p.role)),
+                        )
+                        .size(font::XS)
+                        .color(color::TEXT_MUTED),
                     ]
                     .spacing(2)
                     .width(Length::Fixed(150.0)),

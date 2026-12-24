@@ -22,6 +22,7 @@ use crate::browse::{
 };
 use crate::client_info::ClientInfo;
 use crate::error::ApiError;
+use crate::files::{FileFlags, FileStatus};
 use crate::models::{
     AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, LoginResponse, Me,
     SessionToken, Status, SystemInfo,
@@ -147,6 +148,13 @@ impl ApiClient {
         self.session = Some(Arc::new(Session::new(tokens, None)));
     }
 
+    fn keep_login(&mut self, login: &LoginResponse) {
+        self.keep(Tokens::from(login));
+        if let Some(session) = &self.session {
+            session.expires_in(login.expires_in);
+        }
+    }
+
     /// The server's base address.
     pub fn address(&self) -> &ServerAddress {
         &self.address
@@ -251,7 +259,7 @@ impl ApiClient {
             .await;
         match result {
             Ok(login) => {
-                self.keep(Tokens::from(&login));
+                self.keep_login(&login);
                 Ok(DevicePoll::Approved(Box::new(login)))
             }
             Err(ApiError::Http {
@@ -307,7 +315,7 @@ impl ApiClient {
         let response: LoginResponse = self
             .send(self.request(Method::POST, "api/auth/login").json(&body))
             .await?;
-        self.keep(Tokens::from(&response));
+        self.keep_login(&response);
         Ok(response)
     }
 
@@ -371,7 +379,7 @@ impl ApiClient {
             new_password,
         });
         let response: LoginResponse = self.send(request).await?;
-        self.keep(Tokens::from(&response));
+        self.keep_login(&response);
         Ok(response)
     }
 
@@ -483,11 +491,33 @@ impl ApiClient {
             .await
     }
 
+    /// `GET /api/media/{id}/file-status`: whether the file is missing or was
+    /// replaced lately. `None` on servers without [`crate::files::FEATURE`].
+    pub async fn file_status(&self, id: &str) -> Result<Option<FileStatus>, ApiError> {
+        if !self.has_feature(crate::files::FEATURE).await {
+            return Ok(None);
+        }
+        self.get_json(&format!("api/media/{}/file-status", segment(id)))
+            .await
+            .map(Some)
+    }
+
+    /// `GET /api/media/file-flags`: the file marks of every card. Ask at most
+    /// every five minutes. `None` on servers without
+    /// [`crate::files::FEATURE`].
+    pub async fn file_flags(&self) -> Result<Option<FileFlags>, ApiError> {
+        if !self.has_feature(crate::files::FEATURE).await {
+            return Ok(None);
+        }
+        self.get_json("api/media/file-flags").await.map(Some)
+    }
+
     /// `GET /api/media/{id}/season-cards`: the seasons of a series.
     pub async fn season_cards(&self, series_id: &str) -> Result<Vec<SeasonCard>, ApiError> {
         let response: SeasonCardsResponse = self
             .get_json(&format!("api/media/{}/season-cards", segment(series_id)))
-            .await?;
+            .await
+            .or_else(gone)?;
         Ok(response.items)
     }
 
@@ -498,6 +528,7 @@ impl ApiClient {
             segment(series_id)
         ))
         .await
+        .or_else(gone)
     }
 
     /// `GET /api/media/{id}/state`: the viewer's watched/favourite flags.
@@ -567,6 +598,11 @@ impl ApiClient {
         }
         self.learn_hello().await;
         self.features.get().cloned().unwrap_or_default()
+    }
+
+    /// Whether the server has this feature flag.
+    pub async fn has_feature(&self, name: &str) -> bool {
+        self.features().await.iter().any(|f| f == name)
     }
 
     /// Asks `/api/client/hello` and keeps the parts used later. A failed
@@ -1046,6 +1082,39 @@ impl ApiClient {
         }
     }
 
+    /// Opens a WebSocket on `path`, with the same connection rules
+    /// (certificates, proxy) as every other call. The session is not sent
+    /// here: the server reads it from the first frame.
+    pub(crate) async fn upgrade(&self, path: &str) -> Result<reqwest::Upgraded, ApiError> {
+        use reqwest::header::{
+            CONNECTION, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE,
+        };
+        use tokio_tungstenite::tungstenite::handshake::{client::generate_key, derive_accept_key};
+
+        let key = generate_key();
+        let response = self
+            .request(Method::GET, path)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .header(SEC_WEBSOCKET_KEY, &key)
+            .send()
+            .await
+            .map_err(|e| self.map_error(&e))?;
+        let status = response.status();
+        if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            return Err(ApiError::from_response(status.as_u16(), None, b""));
+        }
+        let accepted = response
+            .headers()
+            .get(SEC_WEBSOCKET_ACCEPT)
+            .is_some_and(|v| v.as_bytes() == derive_accept_key(key.as_bytes()).as_bytes());
+        if !accepted {
+            return Err(ApiError::Decode("not_a_websocket".to_owned()));
+        }
+        response.upgrade().await.map_err(|e| self.map_error(&e))
+    }
+
     /// Absolute URL of a server-relative stream or subtitle URL from
     /// [`StartResponse`] (keeps its `?ticket=`). Contains a credential: do
     /// not log it.
@@ -1071,7 +1140,7 @@ impl ApiClient {
         self.http.request(method, self.address.join(path))
     }
 
-    fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
+    pub(crate) fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, ApiError> {
         let value = self.session_header()?;
         Ok(self.request(method, path).header(AUTHORIZATION, value))
     }
@@ -1089,6 +1158,17 @@ impl ApiClient {
         http: &reqwest::Client,
         request: reqwest::Request,
     ) -> Result<reqwest::Response, ApiError> {
+        let mut request = request;
+        let sent = request.headers().get(AUTHORIZATION).cloned();
+        if let Some(sent) = &sent
+            && self.session.as_ref().is_some_and(|s| s.ends_soon())
+            && self.renewable(sent)
+            // Not renewed: the token may still do, and a refusal is handled below.
+            && self.renew_session(sent.clone()).await.is_ok()
+        {
+            let header = self.session_header()?;
+            request.headers_mut().insert(AUTHORIZATION, header);
+        }
         let sent = request.headers().get(AUTHORIZATION).cloned();
         let again = request.try_clone();
         let response = http
@@ -1155,6 +1235,7 @@ impl ApiClient {
         match self.read_json::<LoginResponse>(response).await {
             Ok(login) => {
                 session.renewed(Tokens::from(&login)).await;
+                session.expires_in(login.expires_in);
                 Ok(())
             }
             Err(e) => {
@@ -1168,7 +1249,10 @@ impl ApiClient {
         }
     }
 
-    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, ApiError> {
+    pub(crate) async fn send<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, ApiError> {
         let response = self.execute(request).await?;
         self.read_json(response).await
     }
@@ -1282,9 +1366,19 @@ fn form(pairs: &[(&str, &str)]) -> String {
     serializer.finish()
 }
 
+/// Servers differ in how they answer for a series or season that has nothing
+/// to show: an empty list, or `404`. Both are an empty answer.
+fn gone<T: Default>(error: ApiError) -> Result<T, ApiError> {
+    if error.status() == Some(404) {
+        Ok(T::default())
+    } else {
+        Err(error)
+    }
+}
+
 /// Percent-encodes one path segment (ids come from the server, but are not
 /// trusted to be URL-safe).
-fn segment(value: &str) -> String {
+pub(crate) fn segment(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes())
         .collect::<String>()
         .replace('+', "%20")

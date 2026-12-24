@@ -19,6 +19,7 @@ impl Browser {
             Page::Collection(_, load) => self.collection_view(load),
             Page::Search(state) => self.search_view(state),
             Page::MyList(load) => self.my_list_view(load),
+            Page::Live(state) => self.live_view(state),
             Page::Person(_, load) => self.person_view(load),
             Page::Music(page) => {
                 self.page_padded(page.view(self.lang, &self.images).map(Message::Music))
@@ -54,6 +55,15 @@ impl Browser {
             .padding(Padding::from([0.0, gap::S8]).top(gap::S6))
             .width(Length::Fill)
             .into()
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32) {
+        if self.width != width {
+            // Rows that still do not fit report their new size.
+            self.rows.clear();
+        }
+        self.width = width;
+        self.height = height;
     }
 
     pub(super) fn padded<'a>(

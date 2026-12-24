@@ -9,7 +9,7 @@ use iced::{Task, keyboard, window};
 
 use lisek_core::ApiError;
 
-use super::helpers::{api_error_text, save_png, sleep};
+use super::helpers::{api_error_text, save_png, sleep, update_error};
 use super::settings::{pick_avatar, probe_player};
 use super::{
     AddServerForm, App, Message, ProfileState, RELEASES_REPO, Screen, UPDATE_INTERVAL, UpdateState,
@@ -27,9 +27,12 @@ impl App {
     }
 
     /// What plays now: the video, else the audiobook, else the music.
-    fn now_playing(&self) -> Option<crate::media::NowPlaying> {
+    pub(super) fn now_playing(&self) -> Option<crate::media::NowPlaying> {
         if let Screen::Watch(watch) = &self.screen {
             return Some(watch.now_playing());
+        }
+        if let Screen::Live(live) = &self.screen {
+            return Some(live.now_playing());
         }
         if let Some(book) = &self.book {
             return Some(book.now_playing());
@@ -38,10 +41,16 @@ impl App {
     }
 
     /// Sends a system media command to what plays now.
-    fn on_media(&mut self, command: crate::media::Command) -> Task<Message> {
+    pub(super) fn on_media(&mut self, command: crate::media::Command) -> Task<Message> {
         if let Screen::Watch(watch) = &self.screen {
             return match watch.media_message(command) {
                 Some(message) => self.on_watch(message),
+                None => Task::none(),
+            };
+        }
+        if let Screen::Live(live) = &self.screen {
+            return match live.media_message(command) {
+                Some(message) => self.on_live(message),
                 None => Task::none(),
             };
         }
@@ -255,13 +264,19 @@ impl App {
                 });
                 let install = self.install.clone();
                 let info = self.client_info();
+                let unsigned = self.settings.allow_unsigned_updates;
                 let stream = iced::stream::channel(8, async move |mut out| {
                     use iced::futures::SinkExt;
                     let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
-                    let work =
-                        crate::updater::prepare(install, *release, info, move |got, total| {
+                    let work = crate::updater::prepare(
+                        install,
+                        *release,
+                        info,
+                        unsigned,
+                        move |got, total| {
                             let _ = tx.unbounded_send(Message::UpdateProgress(got, total));
-                        });
+                        },
+                    );
                     let mut work = std::pin::pin!(work);
                     // Progress is forwarded at most every 250 ms.
                     let mut last = std::time::Instant::now();
@@ -302,7 +317,7 @@ impl App {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "update download failed");
-                    self.update = Some(UpdateState::Failed(error));
+                    self.update = Some(UpdateState::Failed(update_error(self.lang, &error)));
                 }
             },
             Message::HideUpdateBar => self.update_bar = false,
@@ -322,7 +337,7 @@ impl App {
                     tracing::warn!(%error, "cannot open the browser");
                 }
             }
-            Message::OpenCodeLink(url) => {
+            Message::OpenCodeLink(url) | Message::OpenServerPage(url) => {
                 if let Err(error) = open::that_detached(&url) {
                     tracing::warn!(%error, "cannot open the browser");
                 }
@@ -331,6 +346,35 @@ impl App {
                 self.notice = None;
                 self.screen = Screen::AddServer(AddServerForm::default());
                 return operation::focus_next();
+            }
+            Message::ServerAnnounced(found) => {
+                let info = self.client_info();
+                return Task::perform(
+                    async move { found.check(&info).await },
+                    Message::ServerFound,
+                );
+            }
+            Message::ServerFound(found) => {
+                if let (Screen::AddServer(form), Some(found)) = (&mut self.screen, found) {
+                    // Announced again: maybe at another address.
+                    form.found.retain(|f| f.key != found.key);
+                    form.found.push(found);
+                    form.found
+                        .sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
+                }
+            }
+            Message::PickFound(found) => {
+                if let Screen::AddServer(form) = &mut self.screen
+                    && !form.busy
+                {
+                    form.address = found.address.as_str().to_owned();
+                    if form.name.trim().is_empty() {
+                        form.name = found.name;
+                    }
+                    // The same way in as a typed address: http and
+                    // certificate rules included.
+                    return self.submit_server();
+                }
             }
             Message::AddressChanged(value) => {
                 if let Screen::AddServer(form) = &mut self.screen {
@@ -373,6 +417,7 @@ impl App {
                     form.error = None;
                 }
             }
+            Message::LockTick => self.end_lock(),
             Message::SubmitLogin => return self.submit_login(),
             Message::LoggedIn(result) => return self.on_logged_in(*result),
             Message::StartCodeLogin => return self.start_code_login(),
@@ -399,13 +444,23 @@ impl App {
                 };
                 self.screen = Screen::Servers;
             }
+            Message::Remote(event) => return self.on_remote(event),
+            Message::RemoteNoticeOver(number) => return self.close_notice(Some(number)),
+            Message::CloseRemoteNotice => return self.close_notice(None),
+            Message::Key(event) if self.remote_notice.is_some() => {
+                return self.on_notice_key(&event);
+            }
             Message::Key(event) if matches!(self.screen, Screen::Watch(_)) => {
                 return self.on_watch(crate::watch::Message::Key(event));
+            }
+            Message::Key(event) if matches!(self.screen, Screen::Live(_)) => {
+                return self.on_live(crate::live::Message::Key(event));
             }
             Message::Key(event) if matches!(self.screen, Screen::Read(_)) => {
                 return self.on_reader(crate::reader::Message::Key(event));
             }
             Message::Watch(message) => return self.on_watch(message),
+            Message::Live(message) => return self.on_live(message),
             Message::Audio(message) => return self.on_audio(message),
             Message::Book(message) => return self.on_book(message),
             Message::Media(command) => return self.on_media(command),
@@ -452,11 +507,13 @@ impl App {
                 if let Screen::Watch(watch) = &mut self.screen {
                     watch.resize((size.width, size.height));
                 }
+                if let Screen::Live(live) = &mut self.screen {
+                    live.resize((size.width, size.height));
+                }
                 if !self.minimized
                     && let Some(browser) = self.browser_mut()
                 {
-                    browser.width = size.width;
-                    browser.height = size.height;
+                    browser.resize(size.width, size.height);
                 }
             }
             Message::ScaleFactor(scale) => {
@@ -471,12 +528,16 @@ impl App {
             Message::Minimized(minimized) => {
                 if minimized != self.minimized {
                     tracing::debug!(minimized, "window state");
+                    let size = if minimized {
+                        (0.0, 0.0)
+                    } else {
+                        (self.width, self.height)
+                    };
                     if let Screen::Watch(watch) = &mut self.screen {
-                        watch.resize(if minimized {
-                            (0.0, 0.0)
-                        } else {
-                            (self.width, self.height)
-                        });
+                        watch.resize(size);
+                    }
+                    if let Screen::Live(live) = &mut self.screen {
+                        live.resize(size);
                     }
                 }
                 self.minimized = minimized;
@@ -501,6 +562,16 @@ impl App {
                         let report = std::pin::pin!(report);
                         let timeout = std::pin::pin!(sleep(Duration::from_secs(2)));
                         iced::futures::future::select(report, timeout).await;
+                    };
+                    return Task::perform(wait, move |()| Message::CloseWindow(id));
+                }
+                if let Screen::Live(live) = &mut self.screen
+                    && let Some(stop) = live.final_stop()
+                {
+                    let wait = async move {
+                        let stop = std::pin::pin!(stop);
+                        let timeout = std::pin::pin!(sleep(Duration::from_secs(2)));
+                        iced::futures::future::select(stop, timeout).await;
                     };
                     return Task::perform(wait, move |()| Message::CloseWindow(id));
                 }
@@ -540,7 +611,7 @@ impl App {
         Task::none()
     }
 
-    fn on_browse(&mut self, message: browse::Message) -> Task<Message> {
+    pub(super) fn on_browse(&mut self, message: browse::Message) -> Task<Message> {
         // Pictures that arrive while another screen is open (the avatar on
         // the settings screen, covers of the music bar) still go in the cache.
         if let browse::Message::Image(_) = &message
@@ -643,6 +714,10 @@ impl App {
                     self.stashed = Some(browser);
                 }
                 self.start_watch(client, request)
+            }
+            browse::Message::PlayLive(channels, index) => {
+                let client = browser.client();
+                self.start_live(client, channels, index)
             }
             browse::Message::SessionLost => {
                 let id = browser.server_id.clone();

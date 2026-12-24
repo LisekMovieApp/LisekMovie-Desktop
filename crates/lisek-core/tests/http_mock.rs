@@ -1026,3 +1026,206 @@ async fn login_asks_for_a_refresh_token_and_uses_it() {
     );
     c.libraries().await.unwrap();
 }
+
+#[tokio::test]
+async fn file_status_needs_the_feature_flag() {
+    use lisek_core::{FileMark, FileMarks};
+    let id = "b3f7a1c2-0000-4000-8000-000000000001";
+    let old = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&old)
+        .await;
+    assert_eq!(client(&old).file_flags().await.unwrap(), None);
+    assert_eq!(client(&old).file_status(id).await.unwrap(), None);
+
+    let new = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "product": "lisek-server",
+            "features": ["file_status"]
+        })))
+        .mount(&new)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/media/file-flags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "reuploaded": [], "missing": [id]
+        })))
+        .mount(&new)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/media/{id}/file-status")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state": "missing", "missing_since": "2026-12-21T09:00:00Z",
+            "reuploaded_at": null, "reupload_change": null
+        })))
+        .mount(&new)
+        .await;
+    let api = client(&new).with_token(SessionToken::new("t"));
+    let flags = api.file_flags().await.unwrap().expect("flags");
+    assert_eq!(FileMarks::from(flags).of(id), Some(FileMark::Missing));
+    assert!(api.file_status(id).await.unwrap().unwrap().is_missing());
+}
+
+#[tokio::test]
+async fn announced_servers_must_answer_as_announced() {
+    use lisek_core::discovery::Announcement;
+    let server = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/client/hello"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "product": "lisek-server", "server_id": "abc", "server_name": "Dom", "features": []
+        })))
+        .mount(&server)
+        .await;
+    let announce = |id: &'static str, port: u16| {
+        Announcement::read("Salon", ["127.0.0.1".parse().unwrap()], port, move |key| {
+            (key == "id").then_some(id)
+        })
+        .unwrap()
+    };
+    let port = server.address().port();
+    let found = announce("abc", port).check(&info()).await.expect("found");
+    assert_eq!((found.name.as_str(), found.key.as_str()), ("Dom", "abc"));
+    // Another server than the announced one, or nothing there.
+    assert_eq!(announce("other", port).check(&info()).await, None);
+    assert_eq!(announce("abc", 1).check(&info()).await, None);
+}
+
+#[tokio::test]
+async fn live_tv_joins_both_kinds_of_channels() {
+    use lisek_core::LiveSource::{Iptv, Own};
+    let server = lisek_server().await;
+    let get = |at: &'static str, body: serde_json::Value| {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+    };
+    let program = json!({"title": "News", "subtitle": null,
+        "starts_at": "2026-12-22T10:00:00Z", "ends_at": "2026-12-22T10:30:00Z"});
+    get(
+        "/api/tv/channels",
+        json!([{"id": "a", "number": "1", "name": "Lisek", "group_title": " ",
+            "has_logo": true, "now": program, "next": null}]),
+    )
+    .mount(&server)
+    .await;
+    get(
+        "/api/livetv/channels",
+        json!([{"id": "b", "library_id": "l", "number": null, "name": "Two",
+            "group_title": "News", "has_logo": false, "logo_url": null, "now": null, "next": null}]),
+    )
+    .mount(&server)
+    .await;
+    get(
+        "/api/tv/guide",
+        json!([{"channel_id": "a", "programmes": [program]}]),
+    )
+    .mount(&server)
+    .await;
+    get(
+        "/api/livetv/guide",
+        json!({"channels": [{"id": "b", "name": "Two", "programs": [program]}]}),
+    )
+    .mount(&server)
+    .await;
+    let api = client(&server).with_token(SessionToken::new("t"));
+
+    let channels = api.live_channels().await.unwrap();
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].key(), (Own, "a".to_owned()));
+    assert_eq!(channels[0].label(), "1  Lisek");
+    assert_eq!(channels[0].group(), None);
+    assert_eq!(
+        channels[0].logo().as_deref(),
+        Some("/api/tv/channels/a/logo")
+    );
+    assert_eq!(channels[1].key(), (Iptv, "b".to_owned()));
+    assert_eq!(
+        (channels[1].group(), channels[1].logo()),
+        (Some("News"), None)
+    );
+
+    let guide = api.live_guide("2026-12-22T10:00:00Z", 6).await.unwrap();
+    let keys: Vec<_> = guide.iter().map(|r| r.channel.clone()).collect();
+    assert_eq!(keys, [(Own, "a".to_owned()), (Iptv, "b".to_owned())]);
+    assert_eq!(guide[1].programs[0].title, "News");
+}
+
+#[tokio::test]
+async fn live_tv_without_one_of_the_lists() {
+    // A server without the endpoints has no channels.
+    let old = lisek_server().await;
+    let api = client(&old).with_token(SessionToken::new("t"));
+    assert_eq!(api.live_channels().await.unwrap(), []);
+
+    // One list fails: the other is still shown.
+    let half = lisek_server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tv/channels"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&half)
+        .await;
+    let iptv = Mock::given(method("GET"))
+        .and(path("/api/livetv/channels"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": "b", "name": "Two"}])))
+        .mount_as_scoped(&half)
+        .await;
+    let api = client(&half).with_token(SessionToken::new("t"));
+    assert_eq!(api.live_channels().await.unwrap().len(), 1);
+    drop(iptv);
+    // Nothing to show and a failure: the failure is told.
+    assert!(api.live_channels().await.is_err());
+}
+
+#[tokio::test]
+async fn live_tv_plays_and_stops() {
+    use lisek_core::LiveSource::{Iptv, Own};
+    let server = lisek_server().await;
+    let session = |url: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "session_id": "s", "stream_url": url, "channel_id": "a", "name": "x"
+        }))
+    };
+    Mock::given(method("POST"))
+        .and(path("/api/tv/channels/a/play"))
+        .respond_with(session("/api/tv/stream/s/t/index.m3u8"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/livetv/channels/b/play"))
+        .and(body_partial_json(json!({"transcode": true})))
+        .respond_with(session("/api/livetv/stream/s/t/index.m3u8"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/tv/channels/full/play"))
+        .respond_with(
+            ResponseTemplate::new(429).set_body_json(json!({"error_code": "tv_capacity_reached"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/livetv/sessions/s"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let api = client(&server).with_token(SessionToken::new("t"));
+    let own = api.play_live(&(Own, "a".into()), false).await.unwrap();
+    assert_eq!(own.stream_url, "/api/tv/stream/s/t/index.m3u8");
+    let iptv = api.play_live(&(Iptv, "b".into()), true).await.unwrap();
+    api.stop_live(&iptv).await.unwrap();
+    // Already ended by the server.
+    api.stop_live(&own).await.unwrap();
+    let full = api
+        .play_live(&(Own, "full".into()), false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(full, ApiError::Http { code: Some(code), .. } if code == "tv_capacity_reached")
+    );
+}

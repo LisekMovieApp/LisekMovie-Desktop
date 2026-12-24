@@ -7,6 +7,7 @@
 
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::models::{LoginResponse, SessionToken};
 
@@ -49,7 +50,15 @@ pub struct Session {
     /// Held while the tokens are being renewed.
     pub(crate) gate: tokio::sync::Mutex<()>,
     keeper: Option<Arc<dyn TokenKeeper>>,
+    /// Renew before the next call after this moment. Unknown for tokens read
+    /// from the store: those are renewed when the server refuses them.
+    renew_at: Mutex<Option<Instant>>,
 }
+
+/// How long before its end a token is renewed.
+const RENEW_EARLY: Duration = Duration::from_secs(90);
+/// The next early try after one that failed.
+const RENEW_AGAIN: Duration = Duration::from_secs(30);
 
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -66,7 +75,33 @@ impl Session {
             tokens: Mutex::new(Some(tokens)),
             gate: tokio::sync::Mutex::new(()),
             keeper,
+            renew_at: Mutex::new(None),
         }
+    }
+
+    fn renew_at(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.renew_at.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The access token lives for `seconds` from now: it is renewed shortly
+    /// before that, so calls do not have to be refused first.
+    pub fn expires_in(&self, seconds: Option<u64>) {
+        *self.renew_at() = seconds
+            .map(Duration::from_secs)
+            // A very short life leaves no room to be early.
+            .filter(|life| *life > RENEW_EARLY * 2)
+            .and_then(|life| Instant::now().checked_add(life - RENEW_EARLY));
+    }
+
+    /// Whether the access token is about to end. Asked before a call; the
+    /// next early try after a `true` is half a minute away.
+    pub(crate) fn ends_soon(&self) -> bool {
+        let mut renew_at = self.renew_at();
+        let due = renew_at.is_some_and(|at| at <= Instant::now());
+        if due {
+            *renew_at = Some(Instant::now() + RENEW_AGAIN);
+        }
+        due
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Tokens>> {
@@ -134,5 +169,89 @@ impl Session {
             }
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::matchers::{header_regex, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::{ApiClient, ClientInfo, ServerAddress};
+
+    fn session() -> Arc<Session> {
+        let tokens = Tokens {
+            access: SessionToken::new("old"),
+            refresh: Some(SessionToken::new("r1")),
+        };
+        Arc::new(Session::new(tokens, None))
+    }
+
+    #[test]
+    fn a_token_is_renewed_early_but_not_on_every_call() {
+        let s = session();
+        assert!(!s.ends_soon(), "unknown end");
+        s.expires_in(Some(3600));
+        assert!(!s.ends_soon());
+        *s.renew_at() = Some(Instant::now());
+        assert!(s.ends_soon());
+        assert!(!s.ends_soon(), "the next try comes later");
+        s.expires_in(Some(60));
+        assert!(!s.ends_soon(), "too short to be early");
+    }
+
+    /// The server still takes the old token: no call has to be refused.
+    #[tokio::test]
+    async fn an_ending_token_is_renewed_before_the_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "token": "new", "refresh_token": "r2", "expires_in": 3600,
+                "user": {"id": "1", "username": "ola", "is_admin": false, "disabled": false,
+                    "must_change_password": false, "ui_language": "pl", "created_at": "2026-01-01T00:00:00Z"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/libraries"))
+            .and(header_regex("authorization", "Token=\"new\""))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let s = session();
+        *s.renew_at() = Some(Instant::now());
+        let address = ServerAddress::parse(&server.uri()).unwrap();
+        let info = ClientInfo::new("test", "test", "test");
+        let client = ApiClient::new(address, info).unwrap().with_session(s);
+        client.libraries().await.unwrap();
+        client.libraries().await.unwrap();
+    }
+
+    /// The early renewal could not reach the server: the call goes on with
+    /// the token it has.
+    #[tokio::test]
+    async fn a_failed_early_renewal_does_not_stop_the_call() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/auth/refresh"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/libraries"))
+            .and(header_regex("authorization", "Token=\"old\""))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let s = session();
+        *s.renew_at() = Some(Instant::now());
+        let address = ServerAddress::parse(&server.uri()).unwrap();
+        let info = ClientInfo::new("test", "test", "test");
+        let client = ApiClient::new(address, info).unwrap().with_session(s);
+        client.libraries().await.unwrap();
     }
 }

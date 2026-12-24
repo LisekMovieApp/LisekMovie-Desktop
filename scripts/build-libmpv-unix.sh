@@ -141,7 +141,7 @@ meson_build "$(fetch libplacebo)" -Dvulkan=disabled -Dopengl=enabled -Dd3d11=dis
 mpv_src="$(fetch mpv)"
 common=(-Dlibmpv=true -Dcplayer=false -Dgpl=false -Dlua=disabled -Djavascript=disabled
   -Dlibarchive=disabled -Dcdda=disabled -Ddvdnav=disabled -Dlibbluray=disabled
-  -Duchardet=disabled -Drubberband=disabled -Dvapoursynth=disabled -Dlcms2=disabled
+  -Dlibcurl=disabled -Dsubrandr=disabled -Duchardet=disabled -Drubberband=disabled -Dvapoursynth=disabled -Dlcms2=disabled
   -Dzimg=disabled -Djpeg=disabled -Dsdl2-audio=disabled -Dsdl2-video=disabled
   -Dx11=disabled -Dwayland=disabled -Ddrm=disabled -Dvulkan=disabled -Dshaderc=disabled
   -Dspirv-cross=disabled -Dgl=enabled -Dplain-gl=enabled)

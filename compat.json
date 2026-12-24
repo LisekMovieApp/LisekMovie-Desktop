@@ -20,6 +20,22 @@
     "bug_reports": {
       "required": false,
       "what": "Settings > Report a problem."
+    },
+    "refresh_tokens": {
+      "required": false,
+      "what": "Stays signed in: the session is renewed by itself."
+    },
+    "remote_commands": {
+      "required": false,
+      "what": "Commands from the administrator's panel."
+    },
+    "file_status": {
+      "required": false,
+      "what": "Marks for missing and replaced files."
+    },
+    "syncplay": {
+      "required": false,
+      "what": "Watching together."
     }
   }
 }

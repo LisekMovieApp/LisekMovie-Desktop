@@ -17,7 +17,10 @@ use iced::{
     Alignment, Background, Color, ContentFit, Element, Length, Padding, Subscription, Task,
 };
 use lisek_core::playback::{ClientCapabilities, NextEpisode, PlaybackProgress, ProgressAck};
-use lisek_core::{ApiClient, ApiError, ProgressEvent, StartRequest, StartResponse, StreamProxy};
+use lisek_core::together::{Action, Refusal, out_of_step};
+use lisek_core::{
+    ApiClient, ApiError, ErrorKind, ProgressEvent, StartRequest, StartResponse, StreamProxy,
+};
 use lisek_core::{TrickplayManifest, TrickplayTile};
 use lisek_player::mpv::{CacheSize, MpvOptions, MpvPlayer};
 use lisek_player::mpv_lib::{MpvLibrary, default_candidates};
@@ -29,11 +32,16 @@ use lisek_ui::{Icon, widget};
 
 use crate::app::api_error_text;
 use crate::i18n::{Lang, tr};
+use crate::names;
 use crate::stats::{
     self, History, HistorySnapshot, Rating, Stats, StatsGroup, StatsLevel, StatsRow,
 };
+use crate::together::{self, Heard, InRoom};
 
 /// Controls hide after this long without mouse movement while playing.
+/// In a room, a player that drifts is moved at most this often.
+const CORRECT_EVERY: Duration = Duration::from_secs(20);
+
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Seconds the "next episode" card counts down before playing it.
 const NEXT_COUNTDOWN: u64 = 10;
@@ -43,6 +51,8 @@ const SEEK_STEP: Duration = Duration::from_secs(10);
 /// repeats until [`RECONNECT_ATTEMPTS`] are used (about 5 minutes in all).
 const RECONNECT_DELAYS: [u64; 6] = [1, 2, 4, 8, 15, 30];
 const RECONNECT_ATTEMPTS: u32 = 14;
+/// mpv's space under subtitles, in lines of a 720-line picture.
+const SUBTITLE_MARGIN: u32 = 22;
 /// Stalls this close together (count, window) lower the quality.
 const STALLS_TO_LOWER: usize = 3;
 const STALL_WINDOW: Duration = Duration::from_secs(120);
@@ -75,6 +85,8 @@ pub struct PlayRequest {
     pub subtitle: Option<String>,
     /// Line under the title in the player (year, episode).
     pub subheading: Option<String>,
+    /// The room this is watched in together with others.
+    pub room: Option<String>,
 }
 
 /// Messages of the player screen.
@@ -89,7 +101,8 @@ pub enum Message {
     /// Chapters and the picture summary of the file (statistics).
     DetailsLoaded(Vec<lisek_core::Chapter>, Option<String>),
     SeekChapter(f64),
-    Reported(Box<Result<ProgressAck, ApiError>>),
+    /// The answer to a progress report of the session with this id.
+    Reported(String, Box<Result<ProgressAck, ApiError>>),
     Player(PlayerEvent),
     /// A video frame is in GPU memory and can be shown without a gap.
     FrameReady(Result<image::Allocation, image::Error>),
@@ -128,6 +141,9 @@ pub enum Message {
     ToggleStatsFromMenu,
     /// Try to start again after an error.
     Retry,
+    /// From the room this is watched in.
+    Room(together::Message),
+    CopyRoomLink,
 }
 
 /// The stream broke and the player is trying to get it back.
@@ -139,6 +155,31 @@ struct Reconnect {
     at: Option<Instant>,
     /// Where to continue (seconds).
     resume_at: Option<f64>,
+}
+
+/// Where the pointer is on the seek bar. The bar tells when the pointer leaves it, but not
+/// when it was hidden or rebuilt meanwhile; then the next move elsewhere ends the hover.
+#[derive(Debug, Default)]
+struct SeekHover {
+    /// Distance from the left end of the bar (logical pixels).
+    x: Option<f32>,
+    /// The bar has reported a move the player has not heard of yet.
+    reported: bool,
+}
+
+impl SeekHover {
+    fn over(&mut self, x: f32) {
+        *self = Self {
+            x: Some(x),
+            reported: true,
+        };
+    }
+
+    /// The pointer moved somewhere over the player; for a move on the bar, the bar has
+    /// reported it first. True when that ends the hover.
+    fn pointer_moved(&mut self) -> bool {
+        !std::mem::take(&mut self.reported) && self.x.take().is_some()
+    }
 }
 
 /// Seek-bar preview thumbnails, decoded once per item.
@@ -258,7 +299,7 @@ pub struct Watch {
     /// Size of the window, logical pixels; the video fills it.
     size: (f32, f32),
     /// Whether subtitles are currently lifted above the control bar.
-    subtitles_lifted: bool,
+    subtitles_lifted: u32,
     /// Count down to the next episode (else only offer it).
     autoplay_next: bool,
     /// Highest video height asked from the server (quality setting).
@@ -269,7 +310,7 @@ pub struct Watch {
     quality: Quality,
     trickplay: Option<Arc<Trickplay>>,
     /// Pointer position over the seek bar (pixels from its left).
-    seek_hover: Option<f32>,
+    seek_hover: SeekHover,
     /// The thumbnail shown above the seek bar and its time (seconds).
     preview: Option<(TrickplayTile, image::Handle, f64)>,
     /// Quality the user picked (the setting or the player menu); [`Self::quality`]
@@ -277,8 +318,18 @@ pub struct Watch {
     chosen_quality: Quality,
     /// The user picked a quality in this player: no automatic changes.
     quality_locked: bool,
+    /// The server gave no lower quality of this video, so the original plays
+    /// instead of [`Self::chosen_quality`].
+    original_only: bool,
+    /// Streams in a row that broke before their first picture.
+    dead_starts: u32,
+    /// Whether the current stream showed a picture.
+    shown: bool,
     /// Reconnecting after the stream broke.
     reconnect: Option<Reconnect>,
+    /// Attempts made since the stream last played: a new session alone does not
+    /// mean that it works again.
+    retries: u32,
     /// The error can be fixed by trying again (network, busy server).
     error_retry: bool,
     /// Recent stalls (start times) and the one going on.
@@ -286,6 +337,8 @@ pub struct Watch {
     stall_since: Option<Instant>,
     /// Last start of a stream or seek: buffering just after is expected.
     settled_from: Instant,
+    /// The picture is not back yet after that start or seek.
+    settling: bool,
     /// Last position seen while the stream was going (for resuming after it
     /// broke: mpv may report the broken stream as its end).
     last_position: Option<Duration>,
@@ -299,6 +352,15 @@ pub struct Watch {
     stats_history: History,
     /// The file's picture as the detail page names it ("4K HDR10 HEVC").
     source_video: Option<String>,
+    /// Watching together with others.
+    room: Option<InRoom>,
+    /// When this player was last moved to where the room is.
+    /// Tracks picked on the title's page still have to be set in the player.
+    pick_pending: bool,
+    /// Ask the server for the picked tracks. Off while the original file plays:
+    /// it has all of them, and the server need not make a stream for one.
+    server_tracks: bool,
+    corrected: Option<Instant>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -343,7 +405,7 @@ pub(crate) fn player_error_text(lang: Lang, error: &PlayerError) -> String {
     }
 }
 
-fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
+pub(crate) fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
     let library = mpv_library().map_err(PlayerError::Unavailable)?;
     let (sender, receiver) = mpsc::unbounded();
     let options = MpvOptions {
@@ -362,6 +424,14 @@ fn create_player(settings: &Settings) -> Result<(MpvPlayer, u64), PlayerError> {
     *EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
     let serial = PLAYER_SERIAL.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     Ok((player, serial))
+}
+
+/// What the current player reports.
+pub(crate) fn player_subscription() -> Subscription<PlayerEvent> {
+    Subscription::run_with(
+        PLAYER_SERIAL.load(std::sync::atomic::Ordering::SeqCst),
+        player_events,
+    )
 }
 
 fn player_events(_serial: &u64) -> mpsc::UnboundedReceiver<PlayerEvent> {
@@ -419,28 +489,38 @@ impl Watch {
             fullscreen: false,
             added_subtitles: Vec::new(),
             size,
-            subtitles_lifted: false,
+            subtitles_lifted: SUBTITLE_MARGIN,
             autoplay_next: settings.autoplay_next,
             max_height: settings.quality.max_height(),
             chapters: Vec::new(),
             quality: settings.quality,
             trickplay: None,
-            seek_hover: None,
+            seek_hover: SeekHover::default(),
             preview: None,
             chosen_quality: settings.quality,
             quality_locked: false,
             reconnect: None,
+            retries: 0,
+            original_only: false,
+            dead_starts: 0,
+            shown: false,
             error_retry: false,
             stalls: Vec::new(),
             stall_since: None,
             settled_from: Instant::now(),
+            settling: true,
             last_position: None,
             notice: None,
             stats_level: StatsLevel::Off,
             stats: None,
             stats_history: History::default(),
             source_video: None,
+            room: None,
+            pick_pending: false,
+            server_tracks: false,
+            corrected: None,
         };
+        watch.room = watch.request.room.clone().map(InRoom::new);
         watch.resize(size);
         watch.apply_subtitle_style();
         if watch.player.is_none() {
@@ -492,27 +572,36 @@ impl Watch {
             fullscreen: false,
             added_subtitles: Vec::new(),
             size,
-            subtitles_lifted: false,
+            subtitles_lifted: SUBTITLE_MARGIN,
             autoplay_next: false,
             max_height: None,
             chapters: Vec::new(),
             quality: Quality::Original,
             trickplay: None,
-            seek_hover: None,
+            seek_hover: SeekHover::default(),
             preview: None,
             chosen_quality: Quality::Original,
             quality_locked: true,
             reconnect: None,
+            retries: 0,
+            original_only: false,
+            dead_starts: 0,
+            shown: false,
             error_retry: false,
             stalls: Vec::new(),
             stall_since: None,
             settled_from: Instant::now(),
+            settling: true,
             last_position: None,
             notice: None,
             stats_level: StatsLevel::Off,
             stats: None,
             stats_history: History::default(),
             source_video: None,
+            room: None,
+            pick_pending: false,
+            server_tracks: false,
+            corrected: None,
         };
         watch.resize(size);
         watch.apply_subtitle_style();
@@ -543,6 +632,7 @@ impl Watch {
             return Task::none();
         };
         let item = self.request.item_id.clone();
+        let ask = self.server_tracks || self.max_height.is_some();
         let request = StartRequest {
             // libmpv downmixes by itself, so all 8 channels are accepted.
             client: Some(ClientCapabilities::desktop(8, (0, 0))),
@@ -550,8 +640,12 @@ impl Watch {
                 .or(self.request.start_at)
                 .or(self.request.from_start.then_some(0.0)),
             max_height: self.max_height,
-            audio_stream_index: self.request.audio,
-            subtitle: self.request.subtitle.clone(),
+            audio_stream_index: self.request.audio.filter(|_| ask),
+            subtitle: self
+                .request
+                .subtitle
+                .clone()
+                .filter(|id| ask || lisek_core::playback::embedded_index(id).is_none()),
             ..StartRequest::default()
         };
         Task::perform(
@@ -634,15 +728,12 @@ impl Watch {
     /// `minimized`: the window is minimized, so the controls need no timer;
     /// only a next-episode countdown keeps it.
     pub fn subscription(&self, minimized: bool) -> Subscription<Message> {
-        let mut subs = vec![
-            Subscription::run_with(
-                PLAYER_SERIAL.load(std::sync::atomic::Ordering::SeqCst),
-                player_events,
-            )
-            .map(Message::Player),
-        ];
+        let mut subs = vec![player_subscription().map(Message::Player)];
         if self.session.is_some() && !self.finished {
             subs.push(iced::time::every(self.heartbeat).map(|_| Message::Heartbeat));
+        }
+        if let (Some(room), Some(client)) = (&self.room, &self.client) {
+            subs.push(room.subscription(client).map(Message::Room));
         }
         // Hides the controls and drives the next-episode countdown and
         // reconnection attempts.
@@ -685,11 +776,17 @@ impl Watch {
         })
     }
 
+    /// The place to report and to come back to. The player knows none while it opens a
+    /// stream and after one broke; reporting 0 then would lose the saved place.
+    fn place(&self) -> f64 {
+        place(self.status.position, self.last_position)
+    }
+
     fn progress(&self, event: ProgressEvent) -> Option<(ApiClient, PlaybackProgress)> {
         let session = self.session.as_ref()?;
         let progress = PlaybackProgress {
             session_id: session.session_id.clone(),
-            position_seconds: self.status.position.map_or(0.0, |p| p.as_secs_f64()),
+            position_seconds: self.place(),
             duration_seconds: self
                 .status
                 .duration
@@ -712,9 +809,10 @@ impl Watch {
         let Some((client, progress)) = self.progress(event) else {
             return Task::none();
         };
+        let session = progress.session_id.clone();
         Task::perform(
             async move { client.report_progress(&progress).await },
-            |r| Message::Reported(Box::new(r)),
+            move |r| Message::Reported(session, Box::new(r)),
         )
     }
 
@@ -726,15 +824,17 @@ impl Watch {
 
     /// Keeps subtitles above the control bar while it is shown.
     fn lift_subtitles(&mut self) {
-        let lift = self.controls_visible();
-        if lift == self.subtitles_lifted {
+        let margin = if self.controls_visible() {
+            lifted_margin(self.size.1)
+        } else {
+            SUBTITLE_MARGIN
+        };
+        if margin == self.subtitles_lifted {
             return;
         }
-        self.subtitles_lifted = lift;
+        self.subtitles_lifted = margin;
         if let Some(player) = &self.player {
-            // In script pixels of a 720-line frame; mpv's default is 22.
-            let margin = if lift { "110" } else { "22" };
-            let _ = player.set_property("sub-margin-y", margin);
+            let _ = player.set_property("sub-margin-y", &margin.to_string());
         }
     }
 
@@ -742,6 +842,8 @@ impl Watch {
         match message {
             Message::Close | Message::SessionLost => Task::none(),
             Message::Started(result) => self.on_started(*result),
+            // A room is for one title.
+            Message::NextLoaded(_) if self.room.is_some() => Task::none(),
             Message::NextLoaded(next) => {
                 self.next = next;
                 if self.next.is_some() && self.status.ended && self.autoplay_next {
@@ -749,12 +851,26 @@ impl Watch {
                 }
                 Task::none()
             }
-            Message::Reported(result) => match *result {
+            Message::Reported(session, result) => match *result {
                 Ok(ack) => {
                     self.heartbeat = ack.heartbeat();
                     Task::none()
                 }
                 Err(error) if error.status() == Some(401) => Task::done(Message::SessionLost),
+                // The server ended this session (it restarted, or the item was
+                // removed). Ask for a new one; if the item is gone, that
+                // answer leaves the player.
+                Err(error)
+                    if error.status() == Some(404)
+                        && !self.finished
+                        && self.reconnect.is_none()
+                        && self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.session_id == session) =>
+                {
+                    self.begin_reconnect()
+                }
                 Err(error) => {
                     tracing::debug!(?error, "progress report failed");
                     Task::none()
@@ -828,7 +944,12 @@ impl Watch {
                 if !self.error_retry || self.player.is_none() {
                     return Task::none();
                 }
-                let resume_at = self.status.position.map(|p| p.as_secs_f64());
+                // Unknown when nothing has played yet: the server knows the place.
+                let resume_at = self
+                    .status
+                    .position
+                    .or(self.last_position)
+                    .map(|p| p.as_secs_f64());
                 self.error = None;
                 self.error_retry = false;
                 self.reconnect = Some(Reconnect {
@@ -840,16 +961,26 @@ impl Watch {
             }
             Message::MouseMoved => {
                 self.last_motion = Instant::now();
+                if self.seek_hover.pointer_moved() {
+                    self.update_preview();
+                }
                 Task::none()
             }
             Message::TogglePause => {
                 self.last_motion = Instant::now();
                 if self.status.ended {
+                    self.tell_room(Action::Play, Duration::ZERO);
                     return self.seek_to(Duration::ZERO);
                 }
                 if let Some(player) = &mut self.player {
                     let _ = player.set_paused(!self.status.paused);
                 }
+                let action = if self.status.paused {
+                    Action::Play
+                } else {
+                    Action::Pause
+                };
+                self.tell_room(action, self.status.position.unwrap_or_default());
                 Task::none()
             }
             Message::SeekDrag(value) => {
@@ -860,7 +991,7 @@ impl Watch {
             }
             Message::SeekRelease => {
                 let task = match self.seek_preview.take() {
-                    Some(value) => self.seek_to(Duration::from_secs_f32(value.max(0.0))),
+                    Some(value) => self.move_to(Duration::from_secs_f32(value.max(0.0))),
                     None => Task::none(),
                 };
                 self.update_preview();
@@ -868,12 +999,12 @@ impl Watch {
             }
             Message::SeekHover(x) => {
                 self.last_motion = Instant::now();
-                self.seek_hover = Some(x);
+                self.seek_hover.over(x);
                 self.update_preview();
                 Task::none()
             }
             Message::SeekHoverEnd => {
-                self.seek_hover = None;
+                self.seek_hover = SeekHover::default();
                 self.update_preview();
                 Task::none()
             }
@@ -884,12 +1015,19 @@ impl Watch {
             }
             Message::SelectQuality(quality) => {
                 self.menu = None;
-                if quality == self.quality || self.session.is_none() {
+                if self.session.is_none() {
+                    return Task::none();
+                }
+                // Also when it plays already, because the app went to it by itself:
+                // the pick is what the next videos start with.
+                self.chosen_quality = quality;
+                self.quality_locked = true;
+                self.original_only = false;
+                if quality == self.quality {
                     return Task::none();
                 }
                 self.quality = quality;
-                self.chosen_quality = quality;
-                self.quality_locked = true;
+                self.dead_starts = 0;
                 self.max_height = quality.max_height();
                 self.restart()
             }
@@ -900,7 +1038,7 @@ impl Watch {
             }
             Message::SeekChapter(seconds) => {
                 self.menu = None;
-                self.seek_to(Duration::from_secs_f64(seconds.max(0.0)))
+                self.move_to(Duration::from_secs_f64(seconds.max(0.0)))
             }
             Message::SeekBy(seconds) => {
                 self.last_motion = Instant::now();
@@ -909,7 +1047,7 @@ impl Watch {
                 if let Some(duration) = self.status.duration {
                     target = target.min(duration.as_secs_f64() - 1.0).max(0.0);
                 }
-                self.seek_to(Duration::from_secs_f64(target))
+                self.move_to(Duration::from_secs_f64(target))
             }
             Message::Volume(volume) => {
                 if let Some(player) = &mut self.player {
@@ -946,6 +1084,12 @@ impl Watch {
             }
             Message::SelectAudio(id) => {
                 self.menu = None;
+                self.settle();
+                // Kept for the next stream of this title (another quality, a
+                // reconnection).
+                if let Some(index) = self.stream_index(TrackKind::Audio, id) {
+                    self.request.audio = Some(index);
+                }
                 if let Some(player) = &mut self.player {
                     let _ = player.select_audio(Some(id));
                 }
@@ -953,6 +1097,14 @@ impl Watch {
             }
             Message::SelectSubtitle(id) => {
                 self.menu = None;
+                self.pick_pending = false;
+                self.settle();
+                self.request.subtitle = match id {
+                    None => Some(String::new()),
+                    Some(id) => self
+                        .stream_index(TrackKind::Subtitle, id)
+                        .map(|index| format!("s{index}")),
+                };
                 if let Some(player) = &mut self.player {
                     let _ = player.select_subtitle(id);
                 }
@@ -980,13 +1132,131 @@ impl Watch {
                 iced::window::latest().and_then(move |id| iced::window::set_mode(id, mode))
             }
             Message::Key(event) => self.on_key(event),
+            Message::Room(message) => self.on_room(message),
+            Message::CopyRoomLink => {
+                let (Some(room), Some(client)) = (&self.room, &self.client) else {
+                    return Task::none();
+                };
+                let link = client.room_link(&room.code);
+                self.show_notice(self.t("together.copied").to_owned());
+                iced::clipboard::write(link)
+            }
         }
+    }
+
+    // ---- watching together -------------------------------------------------
+
+    /// Whether the player can be told where to be.
+    fn can_follow(&self) -> bool {
+        self.session.is_some()
+            && self.status.position.is_some()
+            && !matches!(
+                self.status.state,
+                PlaybackState::Idle | PlaybackState::Loading
+            )
+    }
+
+    /// The user did something: the others do the same.
+    fn tell_room(&mut self, action: Action, position: Duration) {
+        let ready = self.can_follow();
+        if let Some(room) = &mut self.room {
+            room.held = false;
+            if ready {
+                room.did(action, position.as_secs_f64());
+            }
+        }
+    }
+
+    /// The user moved to another place.
+    fn move_to(&mut self, position: Duration) -> Task<Message> {
+        self.tell_room(Action::Seek, position);
+        self.seek_to(position)
+    }
+
+    fn on_room(&mut self, message: together::Message) -> Task<Message> {
+        let Some(room) = &mut self.room else {
+            return Task::none();
+        };
+        match room.hear(message) {
+            Heard::Nothing => Task::none(),
+            Heard::Be(place, now) => self.follow(place.playing, place.position(), now),
+            Heard::Refused => {
+                // Goes on alone.
+                if std::mem::take(&mut room.held)
+                    && let Some(player) = &mut self.player
+                {
+                    let _ = player.set_paused(false);
+                }
+                Task::none()
+            }
+            Heard::Did(Action::Seek, position, by) => {
+                let playing = room
+                    .waiting
+                    .map_or(!self.status.paused, |place| place.playing);
+                let task = self.follow(playing, position, true);
+                self.show_notice(self.t("together.moved").replace("{name}", &by));
+                task
+            }
+            Heard::Did(action, position, by) => {
+                let playing = action == Action::Play;
+                let task = self.follow(playing, position, true);
+                let key = if playing {
+                    "together.played"
+                } else {
+                    "together.paused"
+                };
+                self.show_notice(self.t(key).replace("{name}", &by));
+                task
+            }
+        }
+    }
+
+    /// Brings the player to where the room is. `now`: somebody has just done
+    /// something, so small differences count as well.
+    fn follow(&mut self, playing: bool, position: f64, now: bool) -> Task<Message> {
+        let ready = self.can_follow();
+        let Some(room) = &mut self.room else {
+            return Task::none();
+        };
+        if !ready {
+            room.wait_for(playing, position);
+            return Task::none();
+        }
+        room.waiting = None;
+        room.held = false;
+        let end = self
+            .known_duration()
+            .checked_sub(Duration::from_secs(1))
+            .map(|d| d.as_secs_f64())
+            .filter(|d| *d > 0.0);
+        // The room's clock runs on after the end of the film.
+        if self.status.ended && end.is_some_and(|end| position >= end) {
+            return Task::none();
+        }
+        let position = end.map_or(position, |end| position.min(end));
+        let here = self.status.position.unwrap_or_default().as_secs_f64();
+        // A slow connection would otherwise jump again before it recovers.
+        let patient = !now
+            && self
+                .corrected
+                .is_some_and(|at| at.elapsed() < CORRECT_EVERY);
+        let mut task = Task::none();
+        if !patient && out_of_step(here, position, now) {
+            self.corrected = Some(Instant::now());
+            task = self.seek_to(Duration::from_secs_f64(position));
+        }
+        if self.status.paused == playing
+            && let Some(player) = &mut self.player
+        {
+            let _ = player.set_paused(!playing);
+        }
+        task
     }
 
     /// Ends the current server session and starts a new one at the same
     /// position (after a quality change).
     fn restart(&mut self) -> Task<Message> {
-        let position = self.status.position.map(|p| p.as_secs_f64());
+        let position = self.place();
         // Unload the old stream first: the stop report ends its server
         // session, and mpv would report the cut stream as "loading failed"
         // (seen when switching quality).
@@ -1007,10 +1277,9 @@ impl Watch {
         self.error = None;
         self.error_retry = false;
         self.stalls.clear();
-        self.stall_since = None;
-        self.settled_from = Instant::now();
+        self.settle();
         // The new session only after the old one is closed on the server.
-        stop.chain(self.start(position.or(Some(0.0))))
+        stop.chain(self.start(Some(position)))
     }
 
     /// The stream broke: stop it and try again shortly where it stopped.
@@ -1036,12 +1305,56 @@ impl Watch {
         self.added_subtitles.clear();
         self.stall_since = None;
         self.stalls.clear();
+        // The quality the app lowered on its own does not play at all: back to
+        // the one the viewer has chosen.
+        if self.retries >= 2 && self.quality != self.chosen_quality && !self.original_only {
+            self.quality = self.chosen_quality;
+            self.max_height = self.quality.max_height();
+            self.quality_locked = true;
+        }
+        if gives_no_picture(self.dead_starts, self.quality) {
+            self.play_original();
+        }
+        if self.retries >= RECONNECT_ATTEMPTS {
+            self.retries = 0;
+            self.error_retry = true;
+            let reason = self.status.error.as_deref().unwrap_or("…");
+            self.error = Some(format!("{} {reason}", self.t("player.failed")));
+            return stop;
+        }
+        let delay = RECONNECT_DELAYS[(self.retries as usize).min(RECONNECT_DELAYS.len() - 1)];
         self.reconnect = Some(Reconnect {
-            attempt: 0,
-            at: Some(Instant::now() + Duration::from_secs(RECONNECT_DELAYS[0])),
+            attempt: self.retries,
+            at: Some(Instant::now() + Duration::from_secs(delay)),
             resume_at,
         });
         stop
+    }
+
+    /// Notes a stream that broke, and whether it ever showed a picture.
+    fn stream_broke(&mut self) -> Task<Message> {
+        self.dead_starts = if self.shown { 0 } else { self.dead_starts + 1 };
+        self.begin_reconnect()
+    }
+
+    /// The connection is fine, the server's stream of a lower quality was not:
+    /// trying it once more, or the original, is still the start.
+    fn still_starting(&self, reconnect: &Reconnect) -> bool {
+        let given_up = self.original_only && self.dead_starts == 0;
+        let trying = self.dead_starts > 0 && self.quality != Quality::Original;
+        !self.shown && (given_up || trying) && reconnect.attempt <= 3
+    }
+
+    /// The server gives no lower quality of this video: the original from now
+    /// on. The viewer's choice stays for the next video.
+    fn play_original(&mut self) {
+        tracing::info!(quality = ?self.quality, "no such stream, playing the original");
+        self.quality = Quality::Original;
+        self.max_height = None;
+        self.quality_locked = true;
+        self.original_only = true;
+        self.dead_starts = 0;
+        self.show_notice(self.t("player.quality_original_only").to_owned());
     }
 
     /// Starts the next reconnection attempt.
@@ -1055,7 +1368,7 @@ impl Watch {
         self.session = None;
         self.error = None;
         self.added_subtitles.clear();
-        self.start(resume_at.or(Some(0.0)))
+        self.start(resume_at)
     }
 
     /// The attempt failed: wait longer, or give up after the last one.
@@ -1074,6 +1387,22 @@ impl Watch {
         tracing::debug!(attempt = reconnect.attempt, ?error, "reconnect failed");
     }
 
+    /// The number of a player's track in the original file, while that plays.
+    fn stream_index(&self, kind: TrackKind, id: i64) -> Option<i32> {
+        if self.session.as_ref().is_none_or(|s| s.hls) {
+            return None;
+        }
+        let track = self.status.tracks(kind).find(|t| t.id == id)?;
+        i32::try_from(track.ff_index.filter(|_| !track.external)?).ok()
+    }
+
+    /// A seek or another track fills the buffer again: not a slow connection.
+    fn settle(&mut self) {
+        self.settled_from = Instant::now();
+        self.settling = true;
+        self.stall_since = None;
+    }
+
     /// Notes when playback stops to fill the buffer (not after a start or
     /// seek, and not when paused).
     fn track_stall(&mut self) {
@@ -1084,13 +1413,14 @@ impl Watch {
         // lowering the quality.
         let opening = self.status.state == PlaybackState::Loading;
         let stalled = (self.status.buffering || opening) && playing;
+        self.settling = still_settling(self.settling, stalled, self.settled_from.elapsed());
         match (stalled, self.stall_since) {
             (true, None) if self.settled_from.elapsed() >= SETTLE_TIME => {
                 let now = Instant::now();
                 self.stall_since = Some(now);
                 self.stalls
                     .retain(|t| now.duration_since(*t) < STALL_WINDOW);
-                if !opening {
+                if !opening && !self.settling {
                     self.stalls.push(now);
                 }
             }
@@ -1112,10 +1442,10 @@ impl Watch {
         }
         self.stalls
             .retain(|t| now.saturating_duration_since(*t) < STALL_WINDOW);
-        // A slow start (the server may still be starting a transcode) is
-        // not a reason to lower the quality; the dead-stall reconnect above
-        // still covers a start that never comes.
-        if self.status.state == PlaybackState::Loading {
+        // A slow start (the server may still be starting a transcode) or a
+        // slow seek is not a reason to lower the quality; the dead-stall
+        // reconnect above still covers one that never comes.
+        if self.settling || self.status.state == PlaybackState::Loading {
             return None;
         }
         let repeated = self.stalls.len() >= STALLS_TO_LOWER;
@@ -1239,7 +1569,7 @@ impl Watch {
 
         // Picture: the file, what arrives, how it is decoded and how smoothly.
         let mut picture = Vec::new();
-        let lowered = self.quality != self.chosen_quality;
+        let lowered = self.quality != self.chosen_quality && !self.original_only;
         let mut quality = quality_label(self.lang, self.quality);
         if lowered {
             quality = format!("{quality} ({})", self.t("stats.lowered"));
@@ -1353,7 +1683,7 @@ impl Watch {
                     parts.push(codec);
                 }
                 if let Some(language) = track.language.as_deref().filter(|l| !l.is_empty()) {
-                    parts.push(language_name(self.lang, language));
+                    parts.push(names::language(self.lang, language));
                 }
                 if !parts.is_empty() {
                     sound.push(row("stats.source", parts.join(" · "), None));
@@ -1472,7 +1802,7 @@ impl Watch {
     /// between the control padding).
     fn seekbar_width(&self) -> f32 {
         // Side padding, then the "−1:23:45" column and its gap.
-        (self.size.0 - 2.0 * gap::S8 - 80.0 - gap::S4).max(1.0)
+        (self.size.0 - 2.0 * self.side() - 80.0 - gap::S4).max(1.0)
     }
 
     /// Picks the thumbnail for the dragged or hovered moment.
@@ -1482,7 +1812,7 @@ impl Watch {
             return;
         };
         let duration = self.known_duration().as_secs_f64();
-        let seconds = match (self.seek_preview, self.seek_hover) {
+        let seconds = match (self.seek_preview, self.seek_hover.x) {
             (Some(value), _) => f64::from(value),
             (None, Some(x)) if duration > 0.0 => {
                 f64::from((x / self.seekbar_width()).clamp(0.0, 1.0)) * duration
@@ -1513,8 +1843,7 @@ impl Watch {
         }
         self.status.position = Some(position);
         self.last_position = Some(position);
-        self.settled_from = Instant::now();
-        self.stall_since = None;
+        self.settle();
         self.status.ended = false;
         self.end_handled = false;
         self.next_deadline = None;
@@ -1539,9 +1868,20 @@ impl Watch {
                 response
             }
             Err(error) if error.status() == Some(401) => return Task::done(Message::SessionLost),
+            Err(error)
+                if error.kind() == ErrorKind::TranscodeLimit
+                    && self.quality != Quality::Original =>
+            {
+                self.play_original();
+                return self.start(self.last_position.map(|p| p.as_secs_f64()));
+            }
             Err(error) if error.is_temporary() && self.reconnect.is_some() => {
                 self.schedule_reconnect(&error);
                 return Task::none();
+            }
+            // The item was removed while it was playing.
+            Err(error) if error.kind() == ErrorKind::NotFound && self.reconnect.is_some() => {
+                return Task::done(Message::Close);
             }
             Err(error) => {
                 self.reconnect = None;
@@ -1550,10 +1890,23 @@ impl Watch {
                 return Task::none();
             }
         };
-        if self.reconnect.take().is_some_and(|r| r.attempt > 0) {
-            self.show_notice(self.t("player.reconnected").to_owned());
+        self.retries = self.reconnect.take().map_or(0, |r| r.attempt);
+        self.shown = false;
+        // Not the original file after all, and without a track that was picked.
+        if !self.server_tracks
+            && self.max_height.is_none()
+            && lacks_picks(
+                &session,
+                self.request.audio,
+                self.request.subtitle.as_deref(),
+            )
+        {
+            self.server_tracks = true;
+            self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
+            self.session = Some(session);
+            return self.restart();
         }
-        self.settled_from = Instant::now();
+        self.settle();
         self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
         tracing::info!(
             mode = %session.mode,
@@ -1567,6 +1920,15 @@ impl Watch {
             && let Err(error) = player.load(&url, start)
         {
             self.error = Some(error.to_string());
+        }
+        self.pick_pending = self.request.subtitle.is_some() || self.request.audio.is_some();
+        // The room says whether to play, and from where.
+        if let Some(room) = self.room.as_mut().filter(|r| r.refused.is_none()) {
+            room.held = true;
+            room.ask();
+            if let Some(player) = &mut self.player {
+                let _ = player.set_paused(true);
+            }
         }
         self.request.title = session.title.clone();
         self.session = Some(session);
@@ -1612,6 +1974,48 @@ impl Watch {
             Message::TrickplayLoaded,
         );
         Task::batch([next, chapters, trickplay])
+    }
+
+    /// Sets the tracks picked on the title's page: the player would choose by
+    /// its own settings. Separate subtitle files are added elsewhere, and
+    /// subtitles drawn into the picture need nothing.
+    fn apply_picks(&mut self) {
+        if !self.pick_pending || self.status.tracks.is_empty() {
+            return;
+        }
+        self.pick_pending = false;
+        let (Some(session), Some(player)) = (&self.session, &mut self.player) else {
+            return;
+        };
+        let inside = |kind| self.status.tracks(kind).filter(|t| !t.external);
+        if let Some(index) = self.request.audio.filter(|_| !session.hls)
+            && let Some(track) =
+                inside(TrackKind::Audio).find(|t| t.ff_index == Some(i64::from(index)))
+        {
+            let _ = player.select_audio(Some(track.id));
+        }
+        let Some(pick) = self.request.subtitle.as_deref() else {
+            return;
+        };
+        if pick.is_empty() {
+            let _ = player.select_subtitle(None);
+            return;
+        }
+        let track = if session.hls {
+            let rendition = session
+                .subtitle_tracks
+                .iter()
+                .find(|t| t.id == pick)
+                .and_then(|t| t.hls_rendition);
+            rendition.and_then(|n| inside(TrackKind::Subtitle).nth(n as usize))
+        } else {
+            lisek_core::playback::embedded_index(pick).and_then(|index| {
+                inside(TrackKind::Subtitle).find(|t| t.ff_index == Some(i64::from(index)))
+            })
+        };
+        if let Some(track) = track {
+            let _ = player.select_subtitle(Some(track.id));
+        }
     }
 
     fn add_server_subtitle(&mut self, id: &str) {
@@ -1664,8 +2068,29 @@ impl Watch {
         }
         self.status = player.status();
         self.track_stall();
+        if self.session.is_some()
+            && matches!(
+                self.status.state,
+                PlaybackState::Playing | PlaybackState::Paused
+            )
+        {
+            self.shown = true;
+            if std::mem::take(&mut self.retries) > 0 {
+                let text = if self.original_only {
+                    "player.quality_original_only"
+                } else {
+                    "player.reconnected"
+                };
+                self.show_notice(self.t(text).to_owned());
+            }
+        }
         if !self.status.ended && self.session.is_some() && self.status.position.is_some() {
             self.last_position = self.status.position;
+        }
+        if self.can_follow()
+            && let Some(place) = self.room.as_mut().and_then(|r| r.waiting.take())
+        {
+            return self.follow(place.playing, place.position(), true);
         }
         // A server stream that stops long before the end did not end: the
         // connection broke (mpv reports that as the end of the file).
@@ -1676,7 +2101,7 @@ impl Watch {
             && !self.is_offline()
             && self.stopped_early()
         {
-            return self.begin_reconnect();
+            return self.stream_broke();
         }
         // Status is shared with the player thread, so it can already say
         // "ended" before the Ended event itself arrives: act on the status.
@@ -1690,6 +2115,9 @@ impl Watch {
             self.finished = true;
             return report;
         }
+        if matches!(event, PlayerEvent::Loaded | PlayerEvent::TracksChanged) {
+            self.apply_picks();
+        }
         match event {
             // While a new stream is being asked for, errors belong to the
             // old one.
@@ -1697,7 +2125,7 @@ impl Watch {
             // A stream from the server broke (network, VPN, server restart):
             // get it back where it stopped instead of giving up.
             PlayerEvent::Error(_) if !self.is_offline() && self.reconnect.is_none() => {
-                self.begin_reconnect()
+                self.stream_broke()
             }
             PlayerEvent::Error(_) if !self.is_offline() => Task::none(),
             PlayerEvent::Error(message) => {
@@ -1721,6 +2149,12 @@ impl Watch {
             }
             _ => Task::none(),
         }
+    }
+
+    /// Whether there is something to pause or seek in: the player runs and
+    /// the video has not ended.
+    pub fn has_picture(&self) -> bool {
+        self.player.is_some() && !self.status.ended
     }
 
     /// What the system media controls show.
@@ -1812,16 +2246,23 @@ impl Watch {
         ];
         if let Some(error) = &self.error {
             layers.push(self.error_view(error));
-        } else if let Some(reconnect) = &self.reconnect {
+        } else if let Some(reconnect) = self.reconnect.as_ref().filter(|r| !self.still_starting(r))
+        {
             layers.push(self.reconnect_view(reconnect));
         } else {
-            if (self.session.is_none() && !self.is_offline())
-                || self.status.state == PlaybackState::Loading
-            {
-                layers.push(self.centered(text(self.t("common.loading")).size(font::LG)));
-            } else if self.status.buffering {
-                layers.push(self.centered(text(self.t("player.buffering")).size(font::LG)));
-            }
+            // Always one layer: otherwise the controls above it would change places when
+            // buffering starts or ends, and lose a drag or the pointer on the seek bar.
+            layers.push(
+                if (self.session.is_none() && !self.is_offline())
+                    || self.status.state == PlaybackState::Loading
+                {
+                    self.centered(text(self.t("common.loading")).size(font::LG))
+                } else if self.status.buffering {
+                    self.centered(text(self.t("player.buffering")).size(font::LG))
+                } else {
+                    Space::new().into()
+                },
+            );
             if self.controls_visible() {
                 layers.push(self.controls());
             }
@@ -2110,8 +2551,71 @@ impl Watch {
         .into()
     }
 
+    /// The room this is watched in and how many are there; copies its link.
+    fn room_badge(&self) -> Option<Element<'_, Message>> {
+        let room = self.room.as_ref()?;
+        let (label, tint) = match room.refused {
+            Some(refusal) => (
+                self.t(match refusal {
+                    Refusal::NotFound => "together.not_found",
+                    Refusal::Full => "together.full",
+                    Refusal::SignedOut => "together.sign_in",
+                })
+                .to_owned(),
+                color::ERROR,
+            ),
+            None if room.connected => (
+                self.t("together.room").replace("{code}", &room.code),
+                color::GOLD,
+            ),
+            None => (self.t("together.connecting").to_owned(), color::TEXT_MUTED),
+        };
+        let badge = button(
+            row![
+                widget::icon(Icon::Users, 18.0, tint),
+                room.connected
+                    .then(|| text(room.members.len()).size(font::SM)),
+                text(label).size(font::SM),
+            ]
+            .spacing(gap::S2)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([gap::S1_5, gap::S4]))
+        .style(lisek_ui::theme::style::button_glass)
+        .on_press_maybe(room.refused.is_none().then_some(Message::CopyRoomLink));
+        let names = text(room.members.join(", ")).size(font::SM);
+        Some(
+            iced::widget::tooltip(
+                badge,
+                container(names)
+                    .padding(Padding::from([gap::S1, gap::S2]))
+                    .max_width(320)
+                    .style(lisek_ui::theme::style::container_player_panel),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into(),
+        )
+    }
+
+    /// Space at both sides of the controls.
+    fn side(&self) -> f32 {
+        if self.size.0 < 720.0 {
+            gap::S4
+        } else {
+            gap::S8
+        }
+    }
+
+    /// A window too low for the wide fades above and below the picture.
+    fn low(&self) -> bool {
+        self.size.1 < 640.0
+    }
+
     fn controls(&self) -> Element<'_, Message> {
         use lisek_ui::theme::style;
+        // What a narrow window has no room for: keys do the same.
+        let (narrow, medium) = (self.size.0 < 720.0, self.size.0 < 900.0);
+        let hit = if narrow { 40.0 } else { 48.0 };
         // Web player: bare white icons in round hit areas, 28 px.
         let control = |glyph: Icon, size: f32, on: bool, message: Message| {
             button(
@@ -2120,7 +2624,7 @@ impl Watch {
                     size,
                     if on { color::GOLD } else { color::TEXT_STRONG },
                 ))
-                .center(Length::Fixed(48.0)),
+                .center(Length::Fixed(hit)),
             )
             .padding(0)
             .style(style::button_player)
@@ -2147,12 +2651,17 @@ impl Watch {
                             .wrapping(text::Wrapping::None),
                     );
                 }
-                heading
+                container(heading).width(Length::Fill)
             },]
+            .push(self.room_badge())
             .spacing(gap::S3)
             .align_y(Alignment::Start),
         )
-        .padding(Padding::from([gap::S6, gap::S8]).bottom(80.0))
+        .padding(Padding::from([gap::S6, self.side()]).bottom(if self.low() {
+            gap::S6
+        } else {
+            80.0
+        }))
         .width(Length::Fill)
         .style(style::container_player_top);
 
@@ -2160,7 +2669,9 @@ impl Watch {
         let position = self
             .seek_preview
             .map(|v| Duration::from_secs_f32(v.max(0.0)))
+            // Between two streams: the place the next one starts at.
             .or(self.status.position)
+            .or(self.last_position)
             .unwrap_or_default();
         let seekbar = slider(
             0.0..=duration.as_secs_f32().max(1.0),
@@ -2198,34 +2709,42 @@ impl Watch {
         } else {
             Icon::Volume
         };
-        let mut bar = row![
-            control(play_icon, 32.0, false, Message::TogglePause),
-            control(Icon::Rewind, 28.0, false, Message::SeekBy(-10)),
-            control(Icon::Forward, 28.0, false, Message::SeekBy(10)),
-            control(volume_icon, 28.0, false, Message::ToggleMute),
-            slider(0.0..=100.0, self.status.volume as f32, Message::Volume)
-                .width(Length::Fixed(96.0))
-                .style(style::slider_gold),
+        let mut bar = row![control(play_icon, 32.0, false, Message::TogglePause)]
+            .spacing(gap::S1)
+            .align_y(Alignment::Center);
+        if !narrow {
+            bar = bar
+                .push(control(Icon::Rewind, 28.0, false, Message::SeekBy(-10)))
+                .push(control(Icon::Forward, 28.0, false, Message::SeekBy(10)));
+        }
+        bar = bar.push(control(volume_icon, 28.0, false, Message::ToggleMute));
+        if !narrow {
+            bar = bar.push(
+                slider(0.0..=100.0, self.status.volume as f32, Message::Volume)
+                    .width(Length::Fixed(96.0))
+                    .style(style::slider_gold),
+            );
+        }
+        let line = |value: String, tint: Color| {
             container(
-                text(format!(
-                    "{} / {}",
-                    format_time(position),
-                    format_time(duration)
-                ))
-                .size(font::BASE)
-                .color(color::TEXT_PRIMARY),
-            )
-            .padding(Padding::ZERO.left(gap::S2)),
-            container(
-                text(self.ends_at(duration.saturating_sub(position)))
+                text(value)
                     .size(font::BASE)
-                    .color(color::TEXT_BODY),
+                    .color(tint)
+                    .wrapping(text::Wrapping::None),
             )
-            .padding(Padding::ZERO.left(gap::S2)),
-            Space::new().width(Length::Fill),
-        ]
-        .spacing(gap::S1)
-        .align_y(Alignment::Center);
+            .padding(Padding::ZERO.left(gap::S2))
+        };
+        bar = bar.push(line(
+            format!("{} / {}", format_time(position), format_time(duration)),
+            color::TEXT_PRIMARY,
+        ));
+        if !medium {
+            bar = bar.push(line(
+                self.ends_at(duration.saturating_sub(position)),
+                color::TEXT_BODY,
+            ));
+        }
+        bar = bar.push(Space::new().width(Length::Fill));
         if self.next.is_some() {
             bar = bar.push(control(Icon::Next, 28.0, false, Message::PlayNext));
         }
@@ -2275,7 +2794,11 @@ impl Watch {
                 .push(seek_row)
                 .push(bar),
         )
-        .padding(Padding::from([gap::S6, gap::S8]).top(112.0))
+        .padding(Padding::from([gap::S6, self.side()]).top(if self.low() {
+            gap::S6
+        } else {
+            112.0
+        }))
         .width(Length::Fill)
         .style(style::container_player_bottom);
 
@@ -2317,14 +2840,19 @@ impl Watch {
         .align_y(Alignment::Center)
         .padding(Padding::from([gap::S2, 20.0]));
         // Room for the top bar, the bottom fade and the two control rows.
-        let max_height = (self.size.1 - 400.0).max(180.0);
+        let max_height = if self.low() {
+            (self.size.1 - 240.0).max(120.0)
+        } else {
+            self.size.1 - 400.0
+        };
         container(column![
             header,
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
                 .style(lisek_ui::theme::style::container_tab_line_dim),
             widget::vertical_scroll(container(body).padding(gap::S4)).height(Length::Shrink),
         ])
-        .width(Length::Fixed(600.0))
+        .width(Length::Fill)
+        .max_width(600.0)
         .max_height(max_height)
         .style(lisek_ui::theme::style::container_player_panel)
         .into()
@@ -2387,11 +2915,9 @@ impl Watch {
                 .iter()
                 .filter(|t| t.external && t.url.is_some() && !self.added_subtitles.contains(&t.id))
             {
-                let label = track
-                    .title
-                    .clone()
-                    .or_else(|| track.language.clone())
-                    .unwrap_or_else(|| track.id.clone());
+                let label =
+                    names::track(self.lang, track.language.as_deref(), track.title.as_deref())
+                        .unwrap_or_else(|| track.id.clone());
                 subs = subs.push(option_line(
                     format!("{label} ({})", self.t("player.external")),
                     false,
@@ -2560,7 +3086,7 @@ impl Watch {
             .width(Length::Fill)
             .height(Length::Fill)
             .align_bottom(Length::Fill)
-            .padding(Padding::from([0.0, gap::S8]).bottom(PREVIEW_BOTTOM))
+            .padding(Padding::from([0.0, self.side()]).bottom(PREVIEW_BOTTOM))
             .into(),
         )
     }
@@ -2700,19 +3226,8 @@ fn option_line_with<'a>(
 /// "Polski" / "Polski – Wymuszone" and the codec under it (web
 /// `TrackMenu`).
 fn track_name(lang: Lang, track: &lisek_player::Track) -> (String, Option<String>) {
-    let language = track
-        .language
-        .as_deref()
-        .filter(|l| !l.is_empty())
-        .map(|code| language_name(lang, code));
-    let mut name = match (track.title.as_deref().filter(|t| !t.is_empty()), language) {
-        (Some(title), Some(language)) if !title.eq_ignore_ascii_case(&language) => {
-            format!("{language} – {title}")
-        }
-        (_, Some(language)) => language,
-        (Some(title), None) => title.to_owned(),
-        (None, None) => format!("#{}", track.id),
-    };
+    let mut name = names::track(lang, track.language.as_deref(), track.title.as_deref())
+        .unwrap_or_else(|| format!("#{}", track.id));
     if track.forced {
         let forced = tr(lang, "player.forced");
         let mut chars = forced.chars();
@@ -2723,29 +3238,6 @@ fn track_name(lang: Lang, track: &lisek_player::Track) -> (String, Option<String
         name = format!("{name} – {forced}");
     }
     (name, track.codec.as_deref().map(str::to_uppercase))
-}
-
-/// The name of an ISO 639 language code in the interface language.
-fn language_name(lang: Lang, code: &str) -> String {
-    let polish = matches!(lang, Lang::Pl);
-    let (pl, en) = match code.to_ascii_lowercase().as_str() {
-        "pol" | "pl" => ("Polski", "Polish"),
-        "eng" | "en" => ("Angielski", "English"),
-        "ger" | "deu" | "de" => ("Niemiecki", "German"),
-        "fre" | "fra" | "fr" => ("Francuski", "French"),
-        "spa" | "es" => ("Hiszpański", "Spanish"),
-        "ita" | "it" => ("Włoski", "Italian"),
-        "por" | "pt" => ("Portugalski", "Portuguese"),
-        "dut" | "nld" | "nl" => ("Holenderski", "Dutch"),
-        "cze" | "ces" | "cs" => ("Czeski", "Czech"),
-        "ukr" | "uk" => ("Ukraiński", "Ukrainian"),
-        "rus" | "ru" => ("Rosyjski", "Russian"),
-        "jpn" | "ja" => ("Japoński", "Japanese"),
-        "kor" | "ko" => ("Koreański", "Korean"),
-        "chi" | "zho" | "zh" => ("Chiński", "Chinese"),
-        _ => return code.to_owned(),
-    };
-    if polish { pl } else { en }.to_owned()
 }
 
 /// `1:02:03` or `2:03`.
@@ -2759,13 +3251,65 @@ pub fn format_time(duration: Duration) -> String {
     }
 }
 
+/// Whether a stream made by the server lacks a track picked on the title's page.
+fn lacks_picks(session: &StartResponse, audio: Option<i32>, subtitle: Option<&str>) -> bool {
+    if !session.hls {
+        return false;
+    }
+    let audio_missing =
+        audio.is_some_and(|index| session.selected_audio_stream_index != Some(index));
+    let subtitle_missing = subtitle
+        .filter(|id| lisek_core::playback::embedded_index(id).is_some())
+        .is_some_and(|id| {
+            !session
+                .subtitle_tracks
+                .iter()
+                .any(|t| t.id == id && t.hls_rendition.is_some())
+        });
+    audio_missing || subtitle_missing
+}
+
+/// Space under the subtitles that clears the control bar, which is as high in
+/// a small window as in a large one.
+fn lifted_margin(window_height: f32) -> u32 {
+    (122.0 * 720.0 / window_height.max(1.0)).clamp(SUBTITLE_MARGIN as f32, 300.0) as u32
+}
+
+/// Seconds of the player's position, or else of the last one known.
+fn place(now: Option<Duration>, last: Option<Duration>) -> f64 {
+    now.or(last).map_or(0.0, |p| p.as_secs_f64())
+}
+
+/// Whether a lower quality is no use: the server opened it twice and it broke
+/// each time before the first picture.
+fn gives_no_picture(dead_starts: u32, quality: Quality) -> bool {
+    dead_starts >= 2 && quality != Quality::Original
+}
+
 fn premature_end(position: Option<Duration>, duration: Duration) -> bool {
     position.is_some_and(|at| !duration.is_zero() && at.saturating_add(EARLY_END_MARGIN) < duration)
+}
+
+/// Whether the picture is still awaited after a start or a seek. The buffering may
+/// be reported a moment late, so playing counts only after the settle time.
+fn still_settling(settling: bool, stalled: bool, since: Duration) -> bool {
+    settling && (stalled || since < SETTLE_TIME)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_seek_is_not_a_slow_connection() {
+        let second = Duration::from_secs(1);
+        // Buffering has not been reported yet, then lasts however long.
+        assert!(still_settling(true, false, second));
+        assert!(still_settling(true, true, second * 20));
+        // It plays: the next buffering is a stall.
+        assert!(!still_settling(true, false, second * 5));
+        assert!(!still_settling(false, true, second * 6));
+    }
 
     #[test]
     fn premature_end_uses_last_position_and_margin() {
@@ -2774,6 +3318,72 @@ mod tests {
         assert!(!premature_end(Some(Duration::from_secs(119)), duration));
         assert!(!premature_end(None, duration));
         assert!(!premature_end(Some(Duration::ZERO), Duration::ZERO));
+    }
+
+    #[test]
+    fn only_a_lower_quality_is_given_up() {
+        assert!(!gives_no_picture(1, Quality::P720));
+        assert!(gives_no_picture(2, Quality::P720));
+        assert!(!gives_no_picture(9, Quality::Original));
+    }
+
+    #[test]
+    fn picked_tracks_are_asked_for_only_when_missing() {
+        use lisek_core::playback::SubtitleTrack;
+        let track = |id: &str, rendition| SubtitleTrack {
+            id: id.into(),
+            hls_rendition: rendition,
+            ..Default::default()
+        };
+        let mut session = StartResponse {
+            selected_audio_stream_index: Some(1),
+            subtitle_tracks: vec![track("s3", Some(0)), track("s4", None)],
+            ..Default::default()
+        };
+        // The original file has every track.
+        assert!(!lacks_picks(&session, Some(2), Some("s4")));
+        session.hls = true;
+        assert!(!lacks_picks(&session, None, None));
+        assert!(!lacks_picks(&session, Some(1), Some("s3")));
+        assert!(!lacks_picks(&session, None, Some("")));
+        assert!(!lacks_picks(&session, None, Some("x0")));
+        assert!(lacks_picks(&session, Some(2), None));
+        assert!(lacks_picks(&session, None, Some("s4")));
+    }
+
+    #[test]
+    fn subtitles_clear_the_controls_in_any_window() {
+        for height in [360.0, 720.0, 1080.0, 2160.0] {
+            let pixels = lifted_margin(height) as f32 * height / 720.0;
+            assert!(pixels >= 65.0, "{height}: {pixels}");
+        }
+        assert_eq!(lifted_margin(360.0), 244);
+        assert_eq!(lifted_margin(0.0), 300);
+    }
+
+    #[test]
+    fn a_stream_without_a_position_keeps_the_last_place() {
+        let at = |s| Some(Duration::from_secs(s));
+        assert_eq!(place(at(70), at(60)), 70.0);
+        assert_eq!(place(at(0), at(60)), 0.0);
+        assert_eq!(place(None, at(3480)), 3480.0);
+        assert_eq!(place(None, None), 0.0);
+    }
+
+    #[test]
+    fn a_move_away_from_the_seek_bar_ends_the_hover() {
+        let mut hover = SeekHover::default();
+        assert!(!hover.pointer_moved());
+        // On the bar: the bar's own report, then the player's.
+        for x in [10.0, 20.0] {
+            hover.over(x);
+            assert!(!hover.pointer_moved());
+            assert_eq!(hover.x, Some(x));
+        }
+        // Off the bar, which did not say so.
+        assert!(hover.pointer_moved());
+        assert_eq!(hover.x, None);
+        assert!(!hover.pointer_moved());
     }
 
     #[test]

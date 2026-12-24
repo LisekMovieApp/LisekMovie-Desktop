@@ -12,18 +12,24 @@ pub mod books;
 pub mod browse;
 pub mod client;
 pub mod client_info;
+pub mod discovery;
 pub mod download;
 pub mod error;
+pub mod files;
+pub mod live;
 pub mod models;
 pub mod music;
+pub mod plain;
 pub mod playback;
 pub mod reader;
+pub mod remote;
 pub mod reports;
 pub mod secrets;
 pub mod server;
 pub mod session;
 pub mod stream_proxy;
 pub mod tls;
+pub mod together;
 pub mod updates;
 
 pub use address::{AddressError, NetworkScope, Security, ServerAddress};
@@ -42,6 +48,11 @@ pub use client::ApiClient;
 pub use client_info::ClientInfo;
 pub use download::{DownloadEnd, DownloadTicket};
 pub use error::{ApiError, ConnectionProblem, ErrorKind};
+pub use files::{
+    FileDifference, FileFacts, FileFlags, FileMark, FileMarks, FileStatus, ReuploadChange,
+    ReuploadedItem,
+};
+pub use live::{GuideRow, LiveChannel, LiveKey, LiveProgram, LiveSession, LiveSource};
 pub use models::{
     AvatarResponse, ClientHello, DeviceCodeStart, DevicePoll, Health, HelloVerdict, LoginResponse,
     Me, SessionToken, Status, SystemInfo, User,

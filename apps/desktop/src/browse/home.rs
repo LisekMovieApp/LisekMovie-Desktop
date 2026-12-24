@@ -5,7 +5,7 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 
-use lisek_core::{HomeFeed, MediaItem, WatchState};
+use lisek_core::{FileMark, HomeFeed, MediaItem, WatchState};
 use lisek_ui::theme::tokens::{color, space as gap, text as font};
 use lisek_ui::{Icon, style, widget};
 
@@ -137,9 +137,18 @@ impl Browser {
         let index = self.hero_index.min(slides.len() - 1);
         let item = slides[index];
         let height = self.hero_height();
+        // Everything above the rows, under the top bar's logo line.
+        let narrow = self.width < 820.0;
+        let side = if narrow { gap::S8 } else { gap::S12 };
+        let lift = (height * 0.30).round();
+        let title_h = if height < 520.0 { 96.0 } else { 144.0 };
+        let text_w = (self.width - 2.0 * side).clamp(200.0, 576.0);
+        let dots_h = if narrow { 44.0 } else { 0.0 };
+        let lines = ((height - lift - 36.0 - title_h - 126.0 - dots_h) / 27.2).floor();
+        let overview_chars = ((lines.max(0.0) * text_w / 8.5) as usize).min(204);
         let title: Element<'a, Message> = match self.images.get(&item.logo_url) {
             Some(picture) => {
-                let (w, h) = fit_box(picture.width, picture.height, 489.6, 144.0);
+                let (w, h) = fit_box(picture.width, picture.height, text_w.min(489.6), title_h);
                 image(picture.handle.clone())
                     .content_fit(ContentFit::Fill)
                     .width(Length::Fixed(w))
@@ -147,7 +156,11 @@ impl Browser {
                     .into()
             }
             None => text(item.title.as_str())
-                .size(font::XL6)
+                .size(if title_h < 100.0 {
+                    font::XL4
+                } else {
+                    font::XL6
+                })
                 .font(bold())
                 .line_height(1.05)
                 .color(color::TEXT_STRONG)
@@ -164,15 +177,19 @@ impl Browser {
         };
         let mut info = column![
             container(title)
-                .height(Length::Fixed(144.0))
-                .align_bottom(Length::Fixed(144.0)),
+                .height(Length::Fixed(title_h))
+                .align_bottom(Length::Fixed(title_h)),
             text(subtitle).size(font::BASE).color(color::TEXT_SECONDARY),
         ]
         .spacing(gap::S4);
-        if let Some(overview) = item.overview.as_deref().filter(|o| !o.is_empty()) {
+        if let Some(overview) = item
+            .overview
+            .as_deref()
+            .filter(|o| !o.is_empty() && overview_chars > 0)
+        {
             info = info.push(
                 container(
-                    text(clip_text(overview, 204))
+                    text(clip_text(overview, overview_chars))
                         .size(17.0)
                         .line_height(1.6)
                         .color(color::TEXT_PRIMARY),
@@ -190,26 +207,33 @@ impl Browser {
                 ..Default::default()
             })
         };
-        info = info.push(
-            row![
+        let mut actions = Row::new().spacing(gap::S3);
+        let button_padding = Padding::from([14.0, if narrow { gap::S4 } else { gap::S8 }]);
+        // A film without its file: only its page, which says why.
+        if self.marks.of(&item.id) != Some(FileMark::Missing) {
+            actions = actions.push(
                 hero_button(
                     Icon::Play,
                     self.t("home.play"),
                     style::button_primary,
-                    color::TEXT_ON_GOLD
+                    color::TEXT_ON_GOLD,
                 )
+                .padding(button_padding)
                 .on_press(play_message),
+            );
+        }
+        info = info.push(
+            actions.push(
                 hero_button(
                     Icon::Info,
                     self.t("home.more_info"),
                     style::button_glass,
-                    color::TEXT_STRONG
+                    color::TEXT_STRONG,
                 )
+                .padding(button_padding)
                 .on_press(self.open_message(item)),
-            ]
-            .spacing(gap::S3),
+            ),
         );
-        let lift = (height * 0.30).round();
         let mut layers = Stack::new()
             .push(self.cover_backdrop(&item.backdrop_url, height, 1.0))
             .push(
@@ -239,7 +263,7 @@ impl Browser {
             )
             .push(
                 container(container(info).max_width(576))
-                    .padding(Padding::ZERO.left(gap::S12).bottom(lift))
+                    .padding(Padding::from([0.0, side]).bottom(lift + dots_h))
                     .height(Length::Fill)
                     .align_bottom(Length::Fill),
             );
@@ -281,14 +305,19 @@ impl Browser {
                         .on_press(Message::HeroShow(i)),
                 );
             }
-            layers = layers.push(
-                container(dots)
-                    .padding(Padding::ZERO.right(gap::S12).bottom(lift + gap::S3))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_right(Length::Fill)
-                    .align_bottom(Length::Fill),
-            );
+            let dots = container(dots)
+                .padding(Padding::from([0.0, side]).bottom(if narrow {
+                    lift
+                } else {
+                    lift + gap::S3
+                }))
+                .align_bottom(Length::Fill);
+            // A narrow window: under the buttons instead of beside the text.
+            layers = layers.push(if narrow {
+                dots.align_left(Length::Fill)
+            } else {
+                dots.align_right(Length::Fill)
+            });
         }
         container(layers)
             .width(Length::Fill)
@@ -350,6 +379,9 @@ impl Browser {
         if let Some(badge) = item.badge.as_deref().and_then(|b| self.badge_text(b)) {
             poster = poster.push(card_badge(badge));
         }
+        if let Some(mark) = self.marks.of(&item.id) {
+            poster = poster.push(self.file_badge(mark, TOP_W));
+        }
         let poster = button(poster)
             .padding(3)
             .style(style::button_card)
@@ -386,17 +418,27 @@ impl Browser {
             );
         }
         let caption = (!sub.is_empty()).then(|| sub.join(" · "));
+        let mark = self.marks.of(&entry.id);
+        let message = if mark == Some(FileMark::Missing) {
+            Message::OpenItem(entry.id.clone())
+        } else {
+            Message::Play(crate::watch::PlayRequest {
+                item_id: entry.id.clone(),
+                title: entry.title.clone(),
+                subheading: entry
+                    .season
+                    .zip(entry.episode)
+                    .map(|(season, episode)| format!("S{season}:E{episode}")),
+                ..Default::default()
+            })
+        };
         self.wide_tile(
             &wide_key(&continue_image(entry)),
             &entry.title,
             caption,
-            None,
+            (None, mark),
             Some(entry.progress().unwrap_or(0.0)),
-            Message::Play(crate::watch::PlayRequest {
-                item_id: entry.id.clone(),
-                title: entry.title.clone(),
-                ..Default::default()
-            }),
+            message,
         )
     }
 }

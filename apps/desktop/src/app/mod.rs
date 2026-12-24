@@ -8,6 +8,7 @@
 mod helpers;
 mod login;
 mod playback;
+mod remote;
 mod report;
 mod servers;
 mod settings;
@@ -17,10 +18,11 @@ mod view;
 pub(crate) use helpers::{api_error_text, sleep};
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::{Size, Subscription, Task, Theme, keyboard, window};
 
+use lisek_core::discovery::{Announcement, FoundServer};
 use lisek_core::updates::Release;
 use lisek_core::{
     ApiError, CertificateIssue, ConnectError, LoginResponse, Me, ServerAddress, ServerProbe,
@@ -68,6 +70,8 @@ struct AddServerForm {
     name: String,
     error: Option<String>,
     busy: bool,
+    /// Servers found on the local network, by name.
+    found: Vec<FoundServer>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +80,8 @@ struct LoginForm {
     username: String,
     password: String,
     error: Option<String>,
+    /// Too many attempts: no new try before this moment.
+    locked_until: Option<Instant>,
     busy: bool,
     /// Signing in with a code approved on another device (server API 1).
     code: Option<CodeLogin>,
@@ -99,6 +105,8 @@ struct PasswordForm {
     new: String,
     repeat: String,
     error: Option<String>,
+    /// Too many attempts: no new try before this moment.
+    locked_until: Option<Instant>,
     busy: bool,
 }
 
@@ -136,6 +144,8 @@ enum Screen {
     Browse(Box<Browser>),
     /// Playing a video; the browser waits in `App::stashed`.
     Watch(Box<crate::watch::Watch>),
+    /// Watching a channel; the browser waits in `App::stashed`.
+    Live(Box<crate::live::LivePlayer>),
     /// Reading an e-book; the browser waits in `App::stashed`.
     Read(Box<crate::reader::Reader>),
     About,
@@ -151,6 +161,11 @@ pub enum Message {
     OpenAbout,
     OpenDownloads,
     Downloads(crate::downloads::Message),
+    /// A server announced itself on the local network; not checked yet.
+    ServerAnnounced(Announcement),
+    /// The announced server answered (or nothing there did).
+    ServerFound(Option<FoundServer>),
+    PickFound(FoundServer),
     AddressChanged(String),
     NameChanged(String),
     SubmitServer,
@@ -163,6 +178,8 @@ pub enum Message {
     SessionChecked(String, Box<Result<Me, ApiError>>),
     UsernameChanged(String),
     PasswordChanged(String),
+    /// A second of the wait after too many attempts has passed.
+    LockTick,
     SubmitLogin,
     LoggedIn(Box<Result<LoginResponse, ApiError>>),
     /// Sign in with a code shown here and approved on a phone or in a browser.
@@ -178,6 +195,7 @@ pub enum Message {
     LoggedOut(String, Box<Result<(), ApiError>>),
     Browse(browse::Message),
     Watch(crate::watch::Message),
+    Live(crate::live::Message),
     Audio(crate::audio::Message),
     Book(crate::audiobook::Message),
     Reader(crate::reader::Message),
@@ -210,13 +228,15 @@ pub enum Message {
     InstallUpdate(Box<Release>),
     /// Bytes received and expected.
     UpdateProgress(u64, u64),
-    UpdatePrepared(Box<Result<crate::updater::Staged, String>>),
+    UpdatePrepared(Box<Result<crate::updater::Staged, crate::updater::PrepareError>>),
     /// Close the app, put the update in place and start the new version.
     RestartForUpdate,
     HideUpdateBar,
     OpenUrl(String),
     /// Open the server's page that approves a sign-in code.
     OpenCodeLink(String),
+    /// A page of the server's web panel, in the browser.
+    OpenServerPage(String),
     /// The account's language was saved on the server.
     LanguageSaved(Box<Result<Me, ApiError>>),
     /// Choose a picture for the account's avatar.
@@ -226,6 +246,11 @@ pub enum Message {
     AvatarSaved(Box<Result<Option<String>, ApiError>>),
     RemoveAvatar,
     AvatarRemoved(Box<Result<(), ApiError>>),
+    /// Remote control from the administrator's panel.
+    Remote(lisek_core::remote::Event),
+    /// The time of the message with this number is over.
+    RemoteNoticeOver(u64),
+    CloseRemoteNotice,
     /// The "Report a problem" form in Settings.
     Report(report::ReportMessage),
 }
@@ -274,6 +299,10 @@ pub struct App {
     downloads: crate::downloads::Downloads,
     /// "Report a problem" in Settings.
     report: report::ReportState,
+    /// The administrator's message over everything.
+    remote_notice: Option<remote::Shown>,
+    /// How many messages were shown.
+    remote_notices: u64,
 }
 
 /// The account part of the settings screen.
@@ -355,6 +384,8 @@ impl App {
             profile: ProfileState::default(),
             downloads: crate::downloads::Downloads::load(crate::downloads::default_root()),
             report: report::ReportState::default(),
+            remote_notice: None,
+            remote_notices: 0,
         };
         let task = match launch.exit_after {
             Some(delay) => Task::perform(sleep(delay), |()| Message::Exit),
@@ -412,11 +443,26 @@ impl App {
         if let Screen::Watch(watch) = &self.screen {
             subs.push(watch.subscription(self.minimized).map(Message::Watch));
         }
+        if let Screen::Live(live) = &self.screen {
+            subs.push(live.subscription(self.minimized).map(Message::Live));
+        }
         // The hero's slideshow stops while nobody can see it.
         if let Screen::Browse(browser) = &self.screen
             && !self.minimized
         {
             subs.push(browser.subscription().map(Message::Browse));
+        }
+        if self.settings.find_servers && matches!(self.screen, Screen::AddServer(_)) {
+            subs.push(crate::discovery::subscription().map(Message::ServerAnnounced));
+        }
+        // Counts down the wait after too many attempts.
+        let locked_until = match &self.screen {
+            Screen::Login(form) => form.locked_until,
+            Screen::ChangePassword(form) => form.locked_until,
+            _ => None,
+        };
+        if locked_until.is_some() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::LockTick));
         }
         if let Some(audio) = &self.audio {
             subs.push(audio.subscription().map(Message::Audio));
@@ -427,6 +473,7 @@ impl App {
         if let Screen::Read(reader) = &self.screen {
             subs.push(reader.subscription().map(Message::Reader));
         }
+        subs.extend(self.remote_subscription());
         Subscription::batch(subs)
     }
 
@@ -493,6 +540,7 @@ impl App {
         match &mut self.screen {
             Screen::Browse(browser) => browser.set_lang(lang),
             Screen::Watch(watch) => watch.set_lang(lang),
+            Screen::Live(live) => live.set_lang(lang),
             Screen::Read(reader) => reader.set_lang(lang),
             _ => {}
         }

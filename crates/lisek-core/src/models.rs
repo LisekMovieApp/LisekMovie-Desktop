@@ -124,6 +124,9 @@ pub struct LoginResponse {
     /// Renews `token`; works once (`POST /api/auth/refresh`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<SessionToken>,
+    /// Seconds `token` lives, when it can be renewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<u64>,
 }
 
 /// `GET /api/client/hello` (server API 1). Every field is optional so a

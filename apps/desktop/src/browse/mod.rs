@@ -10,17 +10,19 @@ mod collection;
 mod home;
 mod item;
 mod library;
+mod live;
 mod my_list;
 mod nav;
 mod person;
 mod search;
 #[cfg(test)]
 mod tests;
+mod together;
 mod update;
 mod view;
 mod widgets;
 
-pub use widgets::avatar;
+pub use widgets::{avatar, fit_line};
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -28,9 +30,10 @@ use std::time::Duration;
 use iced::Task;
 
 use lisek_core::{
-    ApiClient, ApiError, Collection, Credit, FlagsUpdate, HomeFeed, ItemDetails, ItemFlags,
-    Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow, LibrarySort, Me, MediaItem,
-    Person, SearchResults, SeasonCard, SeasonPage, WatchState,
+    ApiClient, ApiError, Collection, Credit, FileMarks, FileStatus, FlagsUpdate, HomeFeed,
+    ItemDetails, ItemFlags, Library, LibraryLetter, LibraryPage, LibraryQuery, LibraryRow,
+    LibrarySort, LiveChannel, Me, MediaItem, Person, SearchResults, SeasonCard, SeasonPage,
+    WatchState,
 };
 
 use crate::i18n::{Lang, tr};
@@ -81,6 +84,8 @@ const HERO_ITEMS: usize = 5;
 const HERO_ROTATE: Duration = Duration::from_secs(9);
 
 /// How far the home rows reach up into the hero's bottom fade (web `-mt-32`).
+/// Entry of the subtitle list that leaves the choice to the settings.
+const SUBTITLES_AUTO: &str = "auto";
 const HERO_OVERLAP: f32 = 128.0;
 
 /// Detail page: backdrop band, poster and how far the poster reaches up
@@ -155,6 +160,9 @@ struct ItemState {
     season: Option<(i32, Load<SeasonPage>)>,
     /// Watched/favourite; `None` until loaded (buttons hidden).
     flags: Option<ItemFlags>,
+    /// Whether the file is missing or was replaced; `None`: not known, which
+    /// never stops playing.
+    file: Option<FileStatus>,
     /// Audio track picked before playing (ffprobe index); `None`: default.
     audio_pick: Option<i32>,
     /// Subtitle picked before playing (track id, empty for none); `None`:
@@ -204,6 +212,7 @@ enum Page {
     Collection(String, Load<Collection>),
     Search(SearchState),
     MyList(Load<Vec<WatchState>>),
+    Live(Box<live::LiveState>),
     Person(String, Load<Person>),
     Music(Box<crate::music::MusicPage>),
     Books(Box<crate::books::BooksPage>),
@@ -218,6 +227,8 @@ pub enum Message {
     SessionLost,
     About,
     Play(crate::watch::PlayRequest),
+    /// Watch a channel; the list is zapped through.
+    PlayLive(Vec<LiveChannel>, usize),
     /// Download a film or episode for offline viewing.
     Download(crate::downloads::Request),
     /// Download several episodes (the rest of a season).
@@ -235,6 +246,11 @@ pub enum Message {
     OpenCollection(String),
     OpenSearch,
     OpenMyList,
+    OpenLive,
+    Live(live::Message),
+    Together(together::Message),
+    /// The server can keep rooms for watching together.
+    CanShare(bool),
     OpenPerson(String),
     Retry,
     /// Load a page again that failed for a passing reason.
@@ -294,6 +310,9 @@ pub enum Message {
     // Detail page track pickers.
     PickAudio(Choice),
     PickSubtitle(Choice),
+    /// The file marks of the library ("Niedostępne", "Zreuploadowano");
+    /// `None` when they could not be loaded.
+    MarksLoaded(Option<FileMarks>),
 }
 
 /// Everything a detail page loads besides the item itself. Each part is
@@ -305,6 +324,7 @@ pub struct ItemExtras {
     collection: Option<Collection>,
     seasons: Vec<SeasonCard>,
     flags: Option<ItemFlags>,
+    file: Option<FileStatus>,
 }
 
 /// Browsing state of one signed-in server.
@@ -317,6 +337,11 @@ pub struct Browser {
     lang: Lang,
     client: ApiClient,
     libraries: Vec<Library>,
+    /// The server has channels: the top bar shows the tab.
+    has_live: bool,
+    /// The server keeps rooms for watching together.
+    can_share: bool,
+    dialog: Option<together::Dialog>,
     images: Images,
     page: Page,
     history: Vec<Page>,
@@ -339,6 +364,9 @@ pub struct Browser {
     /// A page failed for a reason that may pass (network, restarting
     /// server): it is loaded again on its own after [`AUTO_RETRY`].
     auto_retry: bool,
+    /// File marks of the cards, and when they were asked for.
+    marks: FileMarks,
+    marks_asked: std::time::Instant,
 }
 
 /// Scroll position of a row of cards (see `widgets::carousel`).
@@ -351,6 +379,9 @@ pub(super) struct RowScroll {
 
 /// Wait before loading a failed page again by itself.
 const AUTO_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long the file marks are used before they are asked for again.
+const MARKS_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 impl Browser {
     /// Fetches images for something outside the pages (the music bar).
@@ -396,6 +427,9 @@ impl Browser {
             lang,
             client,
             libraries: Vec::new(),
+            has_live: false,
+            can_share: false,
+            dialog: None,
             images,
             page: Page::Home(Load::Loading),
             history: Vec::new(),
@@ -409,6 +443,8 @@ impl Browser {
             compact: false,
             downloaded: HashMap::new(),
             rows: HashMap::new(),
+            marks: FileMarks::default(),
+            marks_asked: std::time::Instant::now(),
         };
         let libraries = {
             let client = browser.client.clone();
@@ -416,7 +452,13 @@ impl Browser {
                 Message::LibrariesLoaded(Box::new(r))
             })
         };
-        let task = Task::batch([libraries, browser.load_home()]);
+        let task = Task::batch([
+            libraries,
+            browser.load_home(),
+            browser.load_marks(),
+            browser.load_live(),
+            browser.load_can_share(),
+        ]);
         (browser, task)
     }
 
@@ -468,6 +510,28 @@ impl Browser {
             },
             |r| Message::HomeLoaded(Box::new(r)),
         )
+    }
+
+    fn load_marks(&self) -> Task<Message> {
+        let client = self.client.clone();
+        Task::perform(async move { client.file_flags().await }, |result| {
+            Message::MarksLoaded(match result {
+                Ok(flags) => Some(flags.map(FileMarks::from).unwrap_or_default()),
+                Err(error) => {
+                    tracing::debug!(?error, "file marks not loaded");
+                    None
+                }
+            })
+        })
+    }
+
+    /// Loads the file marks again once they are [`MARKS_AGE`] old.
+    fn refresh_marks(&mut self) -> Task<Message> {
+        if self.marks_asked.elapsed() < MARKS_AGE {
+            return Task::none();
+        }
+        self.marks_asked = std::time::Instant::now();
+        self.load_marks()
     }
 
     fn load_library_page(&self, id: &str, query: LibraryQuery) -> Task<Message> {
@@ -539,10 +603,11 @@ impl Browser {
                 {
                     let id = id.clone();
                     async move {
-                        let (details, people, flags) = iced::futures::join!(
+                        let (details, people, flags, file) = iced::futures::join!(
                             client.item_details(&id),
                             client.item_people(&id),
                             client.item_state(&id),
+                            client.file_status(&id),
                         );
                         if let Err(error) = &flags {
                             tracing::debug!(?error, "item flags not loaded");
@@ -553,6 +618,7 @@ impl Browser {
                             collection: None,
                             seasons: Vec::new(),
                             flags: flags.ok(),
+                            file: file.ok().flatten(),
                         }
                     }
                 },
@@ -631,7 +697,7 @@ impl Browser {
         self.notice = None;
         self.menu_open = false;
         self.scrolled = false;
-        to_top()
+        Task::batch([to_top(), self.refresh_marks()])
     }
 
     fn open_item(&mut self, id: String) -> Task<Message> {
@@ -645,6 +711,7 @@ impl Browser {
             seasons: Vec::new(),
             season: None,
             flags: None,
+            file: None,
             audio_pick: None,
             subtitle_pick: None,
         }));
@@ -735,6 +802,7 @@ impl Browser {
                 *load = Load::Loading;
                 self.load_my_list()
             }
+            Page::Live(_) => self.reload_live(),
             Page::Person(id, load) => {
                 *load = Load::Loading;
                 let id = id.clone();
@@ -797,7 +865,10 @@ impl Browser {
 
     /// Whether Escape should go back (anything but the home page).
     pub fn can_go_back(&self) -> bool {
-        !matches!(self.page, Page::Home(_)) || !self.history.is_empty()
+        self.dialog.is_some()
+            || self.menu_open
+            || !matches!(self.page, Page::Home(_))
+            || !self.history.is_empty()
     }
 }
 
