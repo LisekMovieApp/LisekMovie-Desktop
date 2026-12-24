@@ -1,7 +1,8 @@
 # Wyniki próby Desktopu na nowym serwerze, 24 grudnia 2026
 
 Próby przeprowadził Claude na laptopie Przemka: Windows, gałąź `faza-49-k`, **nowy serwer** 1.1.0-beta przez adres
-https, prawdziwe filmy. Najpierw commit c03141f, potem poprawki f9153ee. Wcześniejsze próby:
+https, prawdziwe filmy. Commity: c03141f, f9153ee, 0f995e4, b88f5e0 i na koniec
+2890d9f (0.5.0). Wcześniejsze próby:
 `docs/TEST_DESKTOP_WYNIKI_2026-12-22.pl.md`.
 
 | Co sprawdzono | Wynik |
@@ -22,10 +23,16 @@ https, prawdziwe filmy. Najpierw commit c03141f, potem poprawki f9153ee. Wcześn
 | 3 | Obniżona jakość zostawała zapisana, więc taki film nie ruszał także następnym razem | **poprawione i sprawdzone**: zapisany wybór zostaje dla innych filmów, a ten gra w oryginale |
 | 4 | Wybrana jakość ginęła przy następnym odcinku | **poprawione i sprawdzone** |
 | 5 | Zegar pokazywał 0 podczas ładowania; brak „S1:E1” przy odcinku | **poprawione i sprawdzone**, poza podpisem przy starcie z „Oglądaj dalej” |
-| 6 | „Utracono połączenie” w czasie dwóch nieudanych startów z punktu 2 | poprawione (9da9fff): teraz „Ładowanie…”; **na laptopie jeszcze nieobejrzane** |
+| 6 | „Utracono połączenie” w czasie dwóch nieudanych startów z punktu 2 | **poprawione i sprawdzone**: teraz „Ładowanie…” |
+| 7 | Po samoczynnym powrocie do oryginału wybór „Oryginalna” nie był zapisywany, więc następny film znów zaczynał w 720p | **poprawione i sprawdzone** (2890d9f) |
+| 8 | Wolne przewinięcie mogło samo obniżyć jakość (znalezione na telefonie, ten sam mechanizm) | **poprawione**, test automatyczny |
+
+**Odnowienie logowania:** po godzinie sesja odnowiła się sama (log, 13:37:29), po ponownym otwarciu aplikacji nie trzeba się
+logować. **Wersja 0.5.0:** pięć szybkich przewinięć, dalekie przewinięcie, 720p i powrót, wznowienie w tym samym miejscu:
+**zaliczone**.
 
 Drobiazgi bez zmian: Esc przy otwartej liście ścieżek na stronie filmu zamyka całą stronę; jeden film w „Oglądaj dalej”
-nie ma obrazka.
+nie ma obrazka; raz strona główna pokazywała stary postęp filmu do przejścia na inną stronę.
 
 ## Czego nie sprawdzono
 - Połączenia przez WireGuard (adres http).
