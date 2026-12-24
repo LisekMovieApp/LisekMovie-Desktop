@@ -116,8 +116,13 @@ fn plays_to_the_end_and_draws_frames() {
     assert_eq!(frame.pixels.len(), 160 * 120 * 4);
     assert!(frame.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
 
-    let status = player.status();
-    assert!(status.tracks(TrackKind::Video).count() == 1, "{status:?}");
+    // The first frame may be drawn a moment before the list of tracks is read.
+    let one_video = || player.status().tracks(TrackKind::Video).count() == 1;
+    assert!(
+        one_video() || wait_for(&rx, |_| one_video()),
+        "{:?}",
+        player.status()
+    );
     assert!(wait_for(&rx, |e| *e == PlayerEvent::Ended), "did not end");
     let status = player.status();
     assert_eq!(status.state, PlaybackState::Ended);
