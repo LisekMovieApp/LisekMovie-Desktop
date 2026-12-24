@@ -118,9 +118,9 @@ Pogrubione: doszło w etapie 2. „Tak” znaczy: napisane i sprawdzone testami,
 
 | | Co uruchomiono | Wynik |
 |---|---|---|
-| Desktop | CI, commit 2890d9f: format, clippy, testy, odtwarzacz, budowanie | [przebieg](https://github.com/LisekMovieApp/LisekMovie-Desktop/actions/runs/51584492043); połączenie z `main` tylko po zielonym wyniku |
+| Desktop | CI, commit 2890d9f: format, clippy, testy, odtwarzacz, budowanie | zielone na 6 platformach; [przebieg](https://github.com/LisekMovieApp/LisekMovie-Desktop/actions/runs/51584492043) |
 | Android | CI, commit d731867: `./gradlew assembleDebug testDebugUnitTest lint` | zielone; [przebieg z plikiem .apk](https://github.com/LisekMovieApp/LisekMovie-Android/actions/runs/51584498673) |
-| iOS | CI, commit 7cdfa2e: budowanie, testy w symulatorze, paczka `.ipa` | [przebieg na Macu Intel](https://github.com/LisekMovieApp/LisekMovie-iOS/actions/runs/51583980137); połączenie z `main` tylko po zielonym wyniku |
+| iOS | CI, commit 7cdfa2e: budowanie, testy w symulatorze, paczka `.ipa` | zielone; [przebieg z plikiem .ipa](https://github.com/LisekMovieApp/LisekMovie-iOS/actions/runs/51583980137) |
 | wszystkie trzy | `scripts/check-secrets.sh --self-test`, `scripts/check-secrets.sh` | kod 0; brak kluczy w plikach i historii |
 
 Przebiegi iOS przypięte do pull requesta bywają czerwone z opisem „not acquired by Runner”: GitHubowi brakuje maszyn Mac z
