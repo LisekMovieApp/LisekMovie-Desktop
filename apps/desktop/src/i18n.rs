@@ -208,6 +208,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Wolne połączenie: obniżono jakość do {quality}. Zmienisz ją w ustawieniach odtwarzacza.",
             "Slow connection: quality lowered to {quality}. Change it in the player settings.",
         ),
+        "player.quality_original_only" => (
+            "Serwer nie potrafi obniżyć jakości tego filmu. Odtwarzam w oryginalnej.",
+            "The server cannot lower the quality of this video. Playing the original.",
+        ),
         "stats.title" => ("Statystyki odtwarzania", "Playback statistics"),
         "stats.direct" => ("Odtwarzanie bezpośrednie", "Direct play"),
         "stats.remux" => ("Zmiana kontenera (remux)", "Remux (new container only)"),
@@ -419,6 +423,10 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "error.auto_retry" => (
             "Spróbuję ponownie sam za kilka sekund.",
             "I will try again by myself in a few seconds.",
+        ),
+        "error.transcode_limit" => (
+            "Ten film przekracza limity konwersji ustawione przez administratora serwera.",
+            "This video exceeds the conversion limits set by the server's administrator.",
         ),
         "error.server_busy" => (
             "Serwer jest zajęty: zbyt wiele osób ogląda z konwersją. Spróbuj za chwilę albo wybierz jakość Oryginalna.",

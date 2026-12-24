@@ -345,6 +345,39 @@ impl App {
         pause
     }
 
+    /// Keeps what was picked in the player for the next video: volume, quality
+    /// and the look of subtitles.
+    fn keep_choices(&mut self) {
+        let Screen::Watch(watch) = &self.screen else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(volume) = watch.volume()
+            && (volume - self.settings.volume).abs() > 0.5
+        {
+            self.settings.volume = volume;
+            changed = true;
+        }
+        let (size, back) = watch.subtitle_style();
+        if (size, back)
+            != (
+                self.settings.subtitle_size,
+                self.settings.subtitle_background,
+            )
+        {
+            self.settings.subtitle_size = size;
+            self.settings.subtitle_background = back;
+            changed = true;
+        }
+        if !watch.is_offline() && watch.saved_quality() != self.settings.quality {
+            self.settings.quality = watch.saved_quality();
+            changed = true;
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
     /// Leaves the player: ends the server session and goes back to browsing
     /// (a downloaded file: back to the downloads, its position saved).
     fn close_watch(&mut self) -> Task<Message> {
@@ -362,32 +395,7 @@ impl App {
             return Task::none();
         };
         let stop = watch.stop().map(Message::Watch);
-        let mut changed = false;
-        if let Some(volume) = watch.volume()
-            && (volume - self.settings.volume).abs() > 0.5
-        {
-            self.settings.volume = volume;
-            changed = true;
-        }
-        // Picked in the player, kept for the next video.
-        let (size, back) = watch.subtitle_style();
-        if (size, back)
-            != (
-                self.settings.subtitle_size,
-                self.settings.subtitle_background,
-            )
-        {
-            self.settings.subtitle_size = size;
-            self.settings.subtitle_background = back;
-            changed = true;
-        }
-        if !offline && watch.saved_quality() != self.settings.quality {
-            self.settings.quality = watch.saved_quality();
-            changed = true;
-        }
-        if changed {
-            self.save_settings();
-        }
+        self.keep_choices();
         let Screen::Watch(_) = &self.screen else {
             return stop;
         };
@@ -428,6 +436,7 @@ impl App {
                 let Some(client) = client else {
                     return stop;
                 };
+                self.keep_choices();
                 Task::batch([stop, self.start_watch(client, request)])
             }
             message => watch.update(message).map(Message::Watch),

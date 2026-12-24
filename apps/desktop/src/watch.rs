@@ -318,6 +318,13 @@ pub struct Watch {
     chosen_quality: Quality,
     /// The user picked a quality in this player: no automatic changes.
     quality_locked: bool,
+    /// The server gave no lower quality of this video, so the original plays
+    /// instead of [`Self::chosen_quality`].
+    original_only: bool,
+    /// Streams in a row that broke before their first picture.
+    dead_starts: u32,
+    /// Whether the current stream showed a picture.
+    shown: bool,
     /// Reconnecting after the stream broke.
     reconnect: Option<Reconnect>,
     /// Attempts made since the stream last played: a new session alone does not
@@ -492,6 +499,9 @@ impl Watch {
             quality_locked: false,
             reconnect: None,
             retries: 0,
+            original_only: false,
+            dead_starts: 0,
+            shown: false,
             error_retry: false,
             stalls: Vec::new(),
             stall_since: None,
@@ -571,6 +581,9 @@ impl Watch {
             quality_locked: true,
             reconnect: None,
             retries: 0,
+            original_only: false,
+            dead_starts: 0,
+            shown: false,
             error_retry: false,
             stalls: Vec::new(),
             stall_since: None,
@@ -1004,6 +1017,8 @@ impl Watch {
                 self.quality = quality;
                 self.chosen_quality = quality;
                 self.quality_locked = true;
+                self.original_only = false;
+                self.dead_starts = 0;
                 self.max_height = quality.max_height();
                 self.restart()
             }
@@ -1284,10 +1299,13 @@ impl Watch {
         self.stalls.clear();
         // The quality the app lowered on its own does not play at all: back to
         // the one the viewer has chosen.
-        if self.retries >= 2 && self.quality != self.chosen_quality {
+        if self.retries >= 2 && self.quality != self.chosen_quality && !self.original_only {
             self.quality = self.chosen_quality;
             self.max_height = self.quality.max_height();
             self.quality_locked = true;
+        }
+        if gives_no_picture(self.dead_starts, self.quality) {
+            self.play_original();
         }
         if self.retries >= RECONNECT_ATTEMPTS {
             self.retries = 0;
@@ -1303,6 +1321,24 @@ impl Watch {
             resume_at,
         });
         stop
+    }
+
+    /// Notes a stream that broke, and whether it ever showed a picture.
+    fn stream_broke(&mut self) -> Task<Message> {
+        self.dead_starts = if self.shown { 0 } else { self.dead_starts + 1 };
+        self.begin_reconnect()
+    }
+
+    /// The server gives no lower quality of this video: the original from now
+    /// on. The viewer's choice stays for the next video.
+    fn play_original(&mut self) {
+        tracing::info!(quality = ?self.quality, "no such stream, playing the original");
+        self.quality = Quality::Original;
+        self.max_height = None;
+        self.quality_locked = true;
+        self.original_only = true;
+        self.dead_starts = 0;
+        self.show_notice(self.t("player.quality_original_only").to_owned());
     }
 
     /// Starts the next reconnection attempt.
@@ -1515,7 +1551,7 @@ impl Watch {
 
         // Picture: the file, what arrives, how it is decoded and how smoothly.
         let mut picture = Vec::new();
-        let lowered = self.quality != self.chosen_quality;
+        let lowered = self.quality != self.chosen_quality && !self.original_only;
         let mut quality = quality_label(self.lang, self.quality);
         if lowered {
             quality = format!("{quality} ({})", self.t("stats.lowered"));
@@ -1814,6 +1850,13 @@ impl Watch {
                 response
             }
             Err(error) if error.status() == Some(401) => return Task::done(Message::SessionLost),
+            Err(error)
+                if error.kind() == ErrorKind::TranscodeLimit
+                    && self.quality != Quality::Original =>
+            {
+                self.play_original();
+                return self.start(self.last_position.map(|p| p.as_secs_f64()));
+            }
             Err(error) if error.is_temporary() && self.reconnect.is_some() => {
                 self.schedule_reconnect(&error);
                 return Task::none();
@@ -1830,6 +1873,7 @@ impl Watch {
             }
         };
         self.retries = self.reconnect.take().map_or(0, |r| r.attempt);
+        self.shown = false;
         // Not the original file after all, and without a track that was picked.
         if !self.server_tracks
             && self.max_height.is_none()
@@ -2006,15 +2050,21 @@ impl Watch {
         }
         self.status = player.status();
         self.track_stall();
-        if self.retries > 0
-            && self.session.is_some()
+        if self.session.is_some()
             && matches!(
                 self.status.state,
                 PlaybackState::Playing | PlaybackState::Paused
             )
         {
-            self.retries = 0;
-            self.show_notice(self.t("player.reconnected").to_owned());
+            self.shown = true;
+            if std::mem::take(&mut self.retries) > 0 {
+                let text = if self.original_only {
+                    "player.quality_original_only"
+                } else {
+                    "player.reconnected"
+                };
+                self.show_notice(self.t(text).to_owned());
+            }
         }
         if !self.status.ended && self.session.is_some() && self.status.position.is_some() {
             self.last_position = self.status.position;
@@ -2033,7 +2083,7 @@ impl Watch {
             && !self.is_offline()
             && self.stopped_early()
         {
-            return self.begin_reconnect();
+            return self.stream_broke();
         }
         // Status is shared with the player thread, so it can already say
         // "ended" before the Ended event itself arrives: act on the status.
@@ -2057,7 +2107,7 @@ impl Watch {
             // A stream from the server broke (network, VPN, server restart):
             // get it back where it stopped instead of giving up.
             PlayerEvent::Error(_) if !self.is_offline() && self.reconnect.is_none() => {
-                self.begin_reconnect()
+                self.stream_broke()
             }
             PlayerEvent::Error(_) if !self.is_offline() => Task::none(),
             PlayerEvent::Error(message) => {
@@ -2600,7 +2650,9 @@ impl Watch {
         let position = self
             .seek_preview
             .map(|v| Duration::from_secs_f32(v.max(0.0)))
+            // Between two streams: the place the next one starts at.
             .or(self.status.position)
+            .or(self.last_position)
             .unwrap_or_default();
         let seekbar = slider(
             0.0..=duration.as_secs_f32().max(1.0),
@@ -3209,6 +3261,12 @@ fn place(now: Option<Duration>, last: Option<Duration>) -> f64 {
     now.or(last).map_or(0.0, |p| p.as_secs_f64())
 }
 
+/// Whether a lower quality is no use: the server opened it twice and it broke
+/// each time before the first picture.
+fn gives_no_picture(dead_starts: u32, quality: Quality) -> bool {
+    dead_starts >= 2 && quality != Quality::Original
+}
+
 fn premature_end(position: Option<Duration>, duration: Duration) -> bool {
     position.is_some_and(|at| !duration.is_zero() && at.saturating_add(EARLY_END_MARGIN) < duration)
 }
@@ -3224,6 +3282,13 @@ mod tests {
         assert!(!premature_end(Some(Duration::from_secs(119)), duration));
         assert!(!premature_end(None, duration));
         assert!(!premature_end(Some(Duration::ZERO), Duration::ZERO));
+    }
+
+    #[test]
+    fn only_a_lower_quality_is_given_up() {
+        assert!(!gives_no_picture(1, Quality::P720));
+        assert!(gives_no_picture(2, Quality::P720));
+        assert!(!gives_no_picture(9, Quality::Original));
     }
 
     #[test]

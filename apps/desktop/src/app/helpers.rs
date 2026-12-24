@@ -89,6 +89,7 @@ pub(crate) fn api_error_text(lang: Lang, error: &ApiError) -> String {
         ErrorKind::BadRequest => "error.bad_request",
         ErrorKind::ServerFailure => "error.server_failure",
         ErrorKind::ServerBusy => "error.server_busy",
+        ErrorKind::TranscodeLimit => "error.transcode_limit",
         ErrorKind::Connection => match error.connection_problem() {
             Some(ConnectionProblem::NoNetwork) => "error.no_network",
             Some(ConnectionProblem::NameNotFound) => "error.name_not_found",

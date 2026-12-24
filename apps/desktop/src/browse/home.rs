@@ -425,6 +425,10 @@ impl Browser {
             Message::Play(crate::watch::PlayRequest {
                 item_id: entry.id.clone(),
                 title: entry.title.clone(),
+                subheading: entry
+                    .season
+                    .zip(entry.episode)
+                    .map(|(season, episode)| format!("S{season}:E{episode}")),
                 ..Default::default()
             })
         };

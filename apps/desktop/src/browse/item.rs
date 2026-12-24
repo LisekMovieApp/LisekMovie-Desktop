@@ -776,7 +776,7 @@ impl Browser {
                     title: title.clone(),
                     from_start: false,
                     start_at: None,
-                    subheading: Some(meta.join(" · ")).filter(|m| !m.is_empty()),
+                    subheading: Some(format!("S{season}:{}", episode.number())),
                     ..Default::default()
                 }))
                 .into()
