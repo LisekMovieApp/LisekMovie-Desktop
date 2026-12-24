@@ -1015,13 +1015,18 @@ impl Watch {
             }
             Message::SelectQuality(quality) => {
                 self.menu = None;
-                if quality == self.quality || self.session.is_none() {
+                if self.session.is_none() {
                     return Task::none();
                 }
-                self.quality = quality;
+                // Also when it plays already, because the app went to it by itself:
+                // the pick is what the next videos start with.
                 self.chosen_quality = quality;
                 self.quality_locked = true;
                 self.original_only = false;
+                if quality == self.quality {
+                    return Task::none();
+                }
+                self.quality = quality;
                 self.dead_starts = 0;
                 self.max_height = quality.max_height();
                 self.restart()
