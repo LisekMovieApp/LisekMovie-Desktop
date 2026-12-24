@@ -55,11 +55,15 @@ minisign -S -s $keyPath -m $sums -x $signature -t "LisekMovie Desktop $Tag"
 if ($LASTEXITCODE -ne 0) { throw "Signing failed." }
 
 $trusted = $false
+# Windows PowerShell turns the "wrong key" message of minisign into an error that
+# would stop the script, even with 2>$null.
+$ErrorActionPreference = "Continue"
 foreach ($name in "main.pub", "spare.pub") {
     $public = Join-Path $root "assets/update-keys/$name"
     minisign -V -q -p $public -m $sums -x $signature 2>$null
-    if ($LASTEXITCODE -eq 0) { $trusted = $true; Write-Host "The signature matches $name." }
+    if ($LASTEXITCODE -eq 0) { $trusted = $true; Write-Host "The signature matches $name."; break }
 }
+$ErrorActionPreference = "Stop"
 if (-not $trusted) {
     throw "The signature matches neither key in assets/update-keys: installed apps would refuse it."
 }
@@ -69,6 +73,11 @@ if ($gh -and $SumsFile -eq "") {
     if ($LASTEXITCODE -ne 0) { throw "Uploading the signature failed. The file is $signature" }
     Write-Host "Uploaded. Now open the draft on GitHub and press Publish release."
 } else {
+    if ($SumsFile -ne "") {
+        $beside = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $SumsFile).Path) "SHA256SUMS.minisig"
+        Copy-Item -LiteralPath $signature -Destination $beside
+        $signature = $beside
+    }
     Write-Host "Add this file to the draft release on GitHub, then press Publish release:"
     Write-Host "  $signature"
 }
