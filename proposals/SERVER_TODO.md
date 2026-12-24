@@ -13,6 +13,10 @@ which E-AC-3 is copied, so a lower quality, another audio track or server-made s
 that declares `eac3`. Direct play of the same film works. Seen on the real server (a 1080p HEVC film with E-AC-3 5.1 in
 720p) and reproduced with server commit 7c70575 and a made-up HEVC + E-AC-3 film.
 
+**Confirmed on the new server** (1.1.0-beta, 2026-12-24 12:13): the journal has the line quoted below four times in 15
+seconds, each followed by `status=503` on `/hls/master.m3u8`. Since then the clients play the original by themselves when
+a lower quality does not start, so the film can be watched, but not in a lower quality.
+
 **Cause.** `lisek-playback/src/command.rs`, the `-movflags` line near 343:
 `+frag_keyframe+empty_moov+default_base_moof+frag_discont`. With `empty_moov` ffmpeg writes the header before the first
 audio packet, but the E-AC-3 header needs that packet. The server log says
