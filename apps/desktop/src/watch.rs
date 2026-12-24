@@ -337,6 +337,8 @@ pub struct Watch {
     stall_since: Option<Instant>,
     /// Last start of a stream or seek: buffering just after is expected.
     settled_from: Instant,
+    /// The picture is not back yet after that start or seek.
+    settling: bool,
     /// Last position seen while the stream was going (for resuming after it
     /// broke: mpv may report the broken stream as its end).
     last_position: Option<Duration>,
@@ -506,6 +508,7 @@ impl Watch {
             stalls: Vec::new(),
             stall_since: None,
             settled_from: Instant::now(),
+            settling: true,
             last_position: None,
             notice: None,
             stats_level: StatsLevel::Off,
@@ -588,6 +591,7 @@ impl Watch {
             stalls: Vec::new(),
             stall_since: None,
             settled_from: Instant::now(),
+            settling: true,
             last_position: None,
             notice: None,
             stats_level: StatsLevel::Off,
@@ -1268,8 +1272,7 @@ impl Watch {
         self.error = None;
         self.error_retry = false;
         self.stalls.clear();
-        self.stall_since = None;
-        self.settled_from = Instant::now();
+        self.settle();
         // The new session only after the old one is closed on the server.
         stop.chain(self.start(Some(position)))
     }
@@ -1391,6 +1394,7 @@ impl Watch {
     /// A seek or another track fills the buffer again: not a slow connection.
     fn settle(&mut self) {
         self.settled_from = Instant::now();
+        self.settling = true;
         self.stall_since = None;
     }
 
@@ -1404,13 +1408,14 @@ impl Watch {
         // lowering the quality.
         let opening = self.status.state == PlaybackState::Loading;
         let stalled = (self.status.buffering || opening) && playing;
+        self.settling = still_settling(self.settling, stalled, self.settled_from.elapsed());
         match (stalled, self.stall_since) {
             (true, None) if self.settled_from.elapsed() >= SETTLE_TIME => {
                 let now = Instant::now();
                 self.stall_since = Some(now);
                 self.stalls
                     .retain(|t| now.duration_since(*t) < STALL_WINDOW);
-                if !opening {
+                if !opening && !self.settling {
                     self.stalls.push(now);
                 }
             }
@@ -1432,10 +1437,10 @@ impl Watch {
         }
         self.stalls
             .retain(|t| now.saturating_duration_since(*t) < STALL_WINDOW);
-        // A slow start (the server may still be starting a transcode) is
-        // not a reason to lower the quality; the dead-stall reconnect above
-        // still covers a start that never comes.
-        if self.status.state == PlaybackState::Loading {
+        // A slow start (the server may still be starting a transcode) or a
+        // slow seek is not a reason to lower the quality; the dead-stall
+        // reconnect above still covers one that never comes.
+        if self.settling || self.status.state == PlaybackState::Loading {
             return None;
         }
         let repeated = self.stalls.len() >= STALLS_TO_LOWER;
@@ -1896,7 +1901,7 @@ impl Watch {
             self.session = Some(session);
             return self.restart();
         }
-        self.settled_from = Instant::now();
+        self.settle();
         self.last_position = Some(Duration::from_secs_f64(session.position_seconds.max(0.0)));
         tracing::info!(
             mode = %session.mode,
@@ -3280,9 +3285,26 @@ fn premature_end(position: Option<Duration>, duration: Duration) -> bool {
     position.is_some_and(|at| !duration.is_zero() && at.saturating_add(EARLY_END_MARGIN) < duration)
 }
 
+/// Whether the picture is still awaited after a start or a seek. The buffering may
+/// be reported a moment late, so playing counts only after the settle time.
+fn still_settling(settling: bool, stalled: bool, since: Duration) -> bool {
+    settling && (stalled || since < SETTLE_TIME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_seek_is_not_a_slow_connection() {
+        let second = Duration::from_secs(1);
+        // Buffering has not been reported yet, then lasts however long.
+        assert!(still_settling(true, false, second));
+        assert!(still_settling(true, true, second * 20));
+        // It plays: the next buffering is a stall.
+        assert!(!still_settling(true, false, second * 5));
+        assert!(!still_settling(false, true, second * 6));
+    }
 
     #[test]
     fn premature_end_uses_last_position_and_margin() {
