@@ -1329,6 +1329,14 @@ impl Watch {
         self.begin_reconnect()
     }
 
+    /// The connection is fine, the server's stream of a lower quality was not:
+    /// trying it once more, or the original, is still the start.
+    fn still_starting(&self, reconnect: &Reconnect) -> bool {
+        let given_up = self.original_only && self.dead_starts == 0;
+        let trying = self.dead_starts > 0 && self.quality != Quality::Original;
+        !self.shown && (given_up || trying) && reconnect.attempt <= 3
+    }
+
     /// The server gives no lower quality of this video: the original from now
     /// on. The viewer's choice stays for the next video.
     fn play_original(&mut self) {
@@ -2228,7 +2236,8 @@ impl Watch {
         ];
         if let Some(error) = &self.error {
             layers.push(self.error_view(error));
-        } else if let Some(reconnect) = &self.reconnect {
+        } else if let Some(reconnect) = self.reconnect.as_ref().filter(|r| !self.still_starting(r))
+        {
             layers.push(self.reconnect_view(reconnect));
         } else {
             // Always one layer: otherwise the controls above it would change places when
