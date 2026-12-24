@@ -218,7 +218,15 @@ impl App {
             };
         };
         match message {
-            L::Close => self.close_live(),
+            L::Close => {
+                let close = self.close_live();
+                // The account may have lost a channel meanwhile: ask for the list anew.
+                let reload = match &mut self.screen {
+                    Screen::Browse(browser) => browser.reload_live().map(Message::Browse),
+                    _ => Task::none(),
+                };
+                Task::batch([close, reload])
+            }
             L::SessionLost => {
                 let close = self.close_live();
                 Task::batch([

@@ -159,7 +159,8 @@ impl Browser {
         Task::batch([self.go(Page::Live(Box::new(LiveState::new()))), task])
     }
 
-    pub(super) fn reload_live(&mut self) -> Task<super::Message> {
+    /// Asks for the channels again, when their page is open.
+    pub(crate) fn reload_live(&mut self) -> Task<super::Message> {
         let Page::Live(state) = &mut self.page else {
             return Task::none();
         };
