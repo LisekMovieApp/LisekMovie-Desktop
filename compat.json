@@ -36,6 +36,10 @@
     "syncplay": {
       "required": false,
       "what": "Watching together."
+    },
+    "panel_ticket": {
+      "required": false,
+      "what": "Opens the administrator's panel in the browser, already signed in."
     }
   }
 }

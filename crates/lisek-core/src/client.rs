@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
-use reqwest::{Method, RequestBuilder};
-use serde::Serialize;
+use reqwest::{Method, RequestBuilder, Url};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::address::ServerAddress;
 use crate::books::{
@@ -323,6 +323,37 @@ impl ApiClient {
     /// that must change its password first.
     pub async fn me(&self) -> Result<Me, ApiError> {
         self.send(self.authed(Method::GET, "api/auth/me")?).await
+    }
+
+    /// The server's web panel for administrators, for the browser. With a
+    /// ticket (`POST /api/admin/panel-ticket`, feature `panel_ticket`) it
+    /// opens signed in, once and within a minute; servers without tickets, or
+    /// an error, give the plain address, where the page asks to sign in.
+    pub async fn admin_panel(&self) -> Url {
+        #[derive(Deserialize)]
+        struct Ticket {
+            path: String,
+        }
+        let ticket: Result<Ticket, ApiError> = async {
+            let request = self.authed(Method::POST, "api/admin/panel-ticket")?;
+            self.send(request.json(&serde_json::json!({ "in_app": false })))
+                .await
+        }
+        .await;
+        match ticket {
+            Ok(ticket) => {
+                let (path, secret) = ticket.path.split_once('#').unwrap_or((&ticket.path, ""));
+                let mut page = self.address.join(path);
+                page.set_fragment(Some(secret).filter(|s| !s.is_empty()));
+                page
+            }
+            Err(error) => {
+                if error.status() != Some(404) {
+                    tracing::warn!(%error, "no ticket for the administrator's panel");
+                }
+                self.address.join("admin")
+            }
+        }
     }
 
     /// `PUT /api/users/me/language`: the account's interface language

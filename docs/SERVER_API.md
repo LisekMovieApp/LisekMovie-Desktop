@@ -464,6 +464,13 @@ Auth column: `public` = no auth, `session` = `Authorization: LisekMovie Token=..
 |---|---|---|---|---|---|---|
 | GET | `/api/notifications/socket` | WS first frame |  |  | 101 |  |
 
+### Administrator's panel
+
+`POST /api/admin/panel-ticket` (administrator, server feature `panel_ticket`), body
+`{"in_app": false}`: `200 {"path": "/open-panel#<ticket>", "expires_in": 60}`. The app opens
+`{base}{path}` in the system browser; the page trades the ticket, which works once, for its own
+session. `404` from an older server: open `{base}/admin`.
+
 ### Games
 
 | Method | Path | Auth | Query | Body | OK response | Notes |

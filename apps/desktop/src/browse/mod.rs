@@ -226,6 +226,8 @@ pub enum Message {
     Logout,
     SessionLost,
     About,
+    /// The server's web panel for administrators, in the browser.
+    AdminPanel,
     Play(crate::watch::PlayRequest),
     /// Watch a channel; the list is zapped through.
     PlayLive(Vec<LiveChannel>, usize),

@@ -344,6 +344,7 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "library.sort_title_desc" => ("Tytuł Z-A", "Title Z-A"),
         "nav.home" => ("Strona główna", "Home"),
         "nav.account_menu" => ("Menu konta", "Account menu"),
+        "nav.admin_panel" => ("Panel administratora", "Administrator panel"),
         "nav.switch_server" => ("Zmień serwer", "Switch server"),
         "profile.menu.signed_in_as" => ("Zalogowany jako:", "Signed in as:"),
         "home.hero_pause" => ("Wstrzymaj pokaz polecanych", "Pause the featured slideshow"),

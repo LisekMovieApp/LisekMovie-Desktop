@@ -70,6 +70,7 @@ impl Browser {
             | Message::Logout
             | Message::SessionLost
             | Message::About
+            | Message::AdminPanel
             | Message::Play(_)
             | Message::PlayLive(..)
             | Message::Download(_)

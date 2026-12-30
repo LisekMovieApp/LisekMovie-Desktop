@@ -7,7 +7,7 @@ use lisek_core::{
     SessionToken, TokenKeeper, Tokens, connect,
 };
 use serde_json::json;
-use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::matchers::{body_partial_json, header_regex, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn info() -> ClientInfo {
@@ -1227,5 +1227,33 @@ async fn live_tv_plays_and_stops() {
         .unwrap_err();
     assert!(
         matches!(full, ApiError::Http { code: Some(code), .. } if code == "tv_capacity_reached")
+    );
+}
+
+#[tokio::test]
+async fn the_administrators_panel_opens_signed_in() {
+    let server = lisek_server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/admin/panel-ticket"))
+        .and(header_regex("authorization", "Token=\"tok\""))
+        .and(body_partial_json(json!({"in_app": false})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"path": "/open-panel#abc-DEF_1", "expires_in": 60})),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let api = signed_in(&server);
+    let page = api.admin_panel().await;
+    assert_eq!(
+        page.as_str(),
+        format!("{}/open-panel#abc-DEF_1", server.uri())
+    );
+    assert!(!page.as_str().contains("tok"), "never the app's own token");
+    // A server without tickets (404), or one that refuses: the panel itself.
+    assert_eq!(
+        api.admin_panel().await.as_str(),
+        format!("{}/admin", server.uri())
     );
 }

@@ -38,7 +38,7 @@ Status legend: **v0.1** planned for 0.1.0 (milestone in brackets) · **later** a
 | `/live-tv`, `/live-tv/[channel]` | Live TV / own channels | guide, channel player | `/api/livetv/*`, `/api/tv/*` | done: channels, guide, player (`browse/live.rs`, `live.rs`) |
 | `/together/[code]` | Watch together | `WatchTogetherModal`, syncplay socket | `/api/syncplay/*` | done: room from a film or episode page, join by code or link, shared play/pause/seek (`browse/together.rs`, `together.rs`) |
 | `/games` | Games | | `/api/games` | **out** |
-| `/admin/*` (users, libraries, playback, logs, stats, plugins, trickplay, notifications, tv studio, api keys, games, media fallback) | Administration | 19 admin components | `/api/admin/*` | **out** of v0.1. A "Open admin panel in browser" link for admins (opens the system browser at `{base}/admin`). |
+| `/admin/*` (users, libraries, playback, logs, stats, plugins, trickplay, notifications, tv studio, api keys, games, media fallback) | Administration | 19 admin components | `/api/admin/*` | "Administrator panel" in the account menu for administrators: opens the system browser, signed in with a one-time ticket (`POST /api/admin/panel-ticket`); `{base}/admin` on older servers. |
 
 ## 2. Shared components (built once in `lisek-ui`)
 

@@ -158,7 +158,8 @@ impl Browser {
     }
 
     /// The account menu over the page, while it is open: who is signed in,
-    /// settings, downloads, server switch and sign out (web `UserMenu`).
+    /// settings, downloads, the administrator's panel, server switch and sign
+    /// out (web `UserMenu`).
     pub fn overlay(&self) -> Option<Element<'_, Message>> {
         if let Some(dialog) = &self.dialog {
             return Some(self.dialog_view(dialog));
@@ -209,6 +210,12 @@ impl Browser {
                 Message::Together(super::together::Message::AskCode),
             )
         });
+        // The server's web panel, in the browser (as the games are).
+        let admin = self
+            .me
+            .as_ref()
+            .is_some_and(|me| me.user.is_admin)
+            .then(|| entry(Icon::Shield, self.t("nav.admin_panel"), Message::AdminPanel));
         let entries = column![
             entry(Icon::Settings, self.t("nav.settings"), Message::About),
             entry(
@@ -217,6 +224,7 @@ impl Browser {
                 Message::OpenDownloads
             ),
             join,
+            admin,
             entry(Icon::Tv, self.t("nav.switch_server"), Message::SwitchServer),
             entry(Icon::Logout, self.t("auth.sign_out"), Message::Logout),
         ]

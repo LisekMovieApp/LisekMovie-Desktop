@@ -696,6 +696,13 @@ impl App {
                 Task::batch([start, task, self.audio_images()])
             }
             browse::Message::About => Task::done(Message::OpenAbout),
+            browse::Message::AdminPanel => {
+                let client = browser.client();
+                Task::perform(
+                    async move { client.admin_panel().await.to_string() },
+                    Message::OpenServerPage,
+                )
+            }
             browse::Message::OpenDownloads => Task::done(Message::OpenDownloads),
             browse::Message::Download(request) => {
                 let task = self.start_download(vec![request]);

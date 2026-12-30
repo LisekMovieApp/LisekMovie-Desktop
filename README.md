@@ -39,7 +39,8 @@ self-hosted media server, for Linux, Windows and macOS. Written in Rust with
 watch and listen.
 
 **Status:** **0.5.0**: films, series, live TV, music, audiobooks and e-books of a LisekMovie server,
-with a libmpv player, a built-in reader and system media keys.
+with a libmpv player, a built-in reader and system media keys. Administrators open the server's
+panel from the account menu: it starts in the browser, already signed in.
 
 ## Download and run
 
